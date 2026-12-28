@@ -38,6 +38,46 @@ npm run build
 npm start
 ```
 
+## Домен и ключ Google Books API
+
+### Домен
+Telegram Mini App требует публичный HTTPS-адрес. Подойдёт как собственный домен, так и бесплатный поддомен.
+
+**Быстрый старт — бесплатный поддомен DuckDNS:**
+1. Зайдите на https://www.duckdns.org и войдите через GitHub/Google.
+2. Создайте поддомен, например `pinakes` → получите `pinakes.duckdns.org`.
+3. В поле IP укажите IP вашего VPS и нажмите `update ip`.
+4. Проверьте, что домен резолвится в IP VPS: `nslookup pinakes.duckdns.org`.
+5. В `.env` на сервере:
+   ```env
+   DOMAIN=pinakes.duckdns.org
+   TELEGRAM_WEBAPP_URL=https://pinakes.duckdns.org
+   ```
+
+**Собственный домен:** зарегистрируйте его у регистратора (Cloudflare, Porkbun, Namecheap, reg.ru, Timeweb и т.п.) и создайте A-запись, указывающую на IP VPS. Caddy сам выпустит сертификат Let's Encrypt после того, как DNS начнёт указывать на сервер, а порты 80/443 будут открыты.
+
+### Ключ Google Books API
+Ключ бесплатный, приложение работает и без него, но с ключом выше дневная квота и стабильнее ответы Google Books.
+
+1. Откройте https://console.cloud.google.com и войдите с Google-аккаунтом.
+2. Создайте проект (например, `pinakes`).
+3. `APIs & Services` → `Library` → найдите **Books API** → `Enable`.
+4. `APIs & Services` → `Credentials` → `+ Create credentials` → `API key`.
+5. Скопируйте ключ и ограничьте его: в настройках ключа `API restrictions` → `Restrict key` → выберите только **Books API**; при желании `Application restrictions` → `IP addresses` → IP вашего VPS.
+6. Добавьте в `.env` на сервере:
+   ```env
+   GOOGLE_BOOKS_API_KEY=AIza...
+   ```
+7. Примените изменения:
+   ```bash
+   docker compose up -d --force-recreate app
+   ```
+8. Проверка:
+   ```bash
+   curl "https://www.googleapis.com/books/v1/volumes?q=history&key=AIza..."
+   ```
+   В ответе должен быть `totalItems`, а не `error`.
+
 ## Деплой на VPS (Docker + Caddy + HTTPS)
 
 В проекте подготовлены `Dockerfile`, `docker-compose.yml`, `Caddyfile` и шаблон `.env.vps.example`.
