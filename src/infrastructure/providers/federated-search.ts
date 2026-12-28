@@ -1,0 +1,204 @@
+import { eq } from "drizzle-orm";
+import type { BookSource } from "@/domain/entities/book";
+import { ensureDbReady } from "@/infrastructure/db/client";
+import { externalSearchCache } from "@/infrastructure/db/schema";
+import { logger } from "@/infrastructure/logger/logger";
+import { CircuitOpenError, executeWithResilience } from "./circuit-breaker";
+import { searchAppleBooksCatalog } from "./apple-books";
+import { searchCrossrefBooks } from "./crossref";
+import { searchGoogleBooks } from "./google-books";
+import { searchOpenLibrary } from "./open-library";
+import { searchGutendex } from "./gutendex";
+import type { ExternalBookCandidate, FederatedSearchResult, ProviderDiagnostic } from "./types";
+
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+function normalizeKeyText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+export function deduplicateAndMergeCandidates(candidates: ExternalBookCandidate[]): ExternalBookCandidate[] {
+  const byCanonicalKey = new Map<string, ExternalBookCandidate>();
+
+  for (const item of candidates) {
+    const titleKey = normalizeKeyText(item.title);
+    const authorKey = normalizeKeyText(item.authors[0] ?? "");
+    const dedupKey = item.isbn13
+      ? `isbn13:${item.isbn13}`
+      : `work:${titleKey}::${authorKey}`;
+
+    const existing = byCanonicalKey.get(dedupKey);
+    if (!existing) {
+      byCanonicalKey.set(dedupKey, {
+        ...item,
+        matchedSources: [...item.matchedSources],
+      });
+      continue;
+    }
+
+    const mergedSources = Array.from(new Set([...existing.matchedSources, ...item.matchedSources]));
+
+    byCanonicalKey.set(dedupKey, {
+      ...existing,
+      subtitle: existing.subtitle ?? item.subtitle,
+      description:
+        (existing.description?.length ?? 0) >= (item.description?.length ?? 0)
+          ? existing.description
+          : item.description,
+      publisher: existing.publisher ?? item.publisher,
+      publishedYear: existing.publishedYear ?? item.publishedYear,
+      language: existing.language ?? item.language,
+      pageCount: existing.pageCount ?? item.pageCount,
+      isbn10: existing.isbn10 ?? item.isbn10,
+      isbn13: existing.isbn13 ?? item.isbn13,
+      coverUrl: existing.coverUrl ?? item.coverUrl,
+      subjects: Array.from(new Set([...existing.subjects, ...item.subjects])).slice(0, 6),
+      matchedSources: mergedSources,
+    });
+  }
+
+  return Array.from(byCanonicalKey.values());
+}
+
+export async function federatedBookSearch(rawQuery: string, limit = 14): Promise<FederatedSearchResult> {
+  const query = rawQuery.trim();
+  if (query.length < 2) {
+    return { query, cached: false, items: [], diagnostics: [] };
+  }
+
+  const cacheKey = `q:${query.toLowerCase()}:l:${limit}`;
+  const db = await ensureDbReady();
+
+  try {
+    const cachedRow = await db
+      .select()
+      .from(externalSearchCache)
+      .where(eq(externalSearchCache.cacheKey, cacheKey))
+      .limit(1);
+
+    if (cachedRow[0] && cachedRow[0].expiresAt > Date.now()) {
+      const parsed = JSON.parse(cachedRow[0].payloadJson) as {
+        items: ExternalBookCandidate[];
+        diagnostics: ProviderDiagnostic[];
+      };
+      return {
+        query,
+        cached: true,
+        items: parsed.items,
+        diagnostics: parsed.diagnostics,
+      };
+    }
+  } catch (err) {
+    logger.warn("federated-search", "Cache read skipped", { error: String(err) });
+  }
+
+  const providerTasks: Array<{
+    provider: BookSource;
+    timeoutMs: number;
+    run: (signal: AbortSignal) => Promise<ExternalBookCandidate[]>;
+  }> = [
+    {
+      provider: "open_library",
+      timeoutMs: 6000,
+      run: (signal) => searchOpenLibrary(query, limit, signal),
+    },
+    {
+      provider: "apple_books",
+      timeoutMs: 4500,
+      run: (signal) => searchAppleBooksCatalog(query, limit, signal),
+    },
+    {
+      provider: "crossref",
+      timeoutMs: 5500,
+      run: (signal) => searchCrossrefBooks(query, Math.min(limit, 8), signal),
+    },
+    {
+      provider: "google_books",
+      timeoutMs: 4000,
+      run: (signal) => searchGoogleBooks(query, limit, signal),
+    },
+    {
+      provider: "gutendex",
+      timeoutMs: 4000,
+      run: (signal) => searchGutendex(query, Math.min(limit, 6), signal),
+    },
+  ];
+
+  const diagnostics: ProviderDiagnostic[] = [];
+  const collected: ExternalBookCandidate[] = [];
+
+  const settled = await Promise.allSettled(
+    providerTasks.map(async (task) => {
+      const started = performance.now();
+      try {
+        const items = await executeWithResilience(task.provider, task.run, {
+          timeoutMs: task.timeoutMs,
+          retries: 0,
+        });
+        const latencyMs = Math.round(performance.now() - started);
+        diagnostics.push({
+          provider: task.provider,
+          status: "ok",
+          latencyMs,
+          count: items.length,
+        });
+        return items;
+      } catch (err) {
+        const latencyMs = Math.round(performance.now() - started);
+        const isCircuit = err instanceof CircuitOpenError;
+        diagnostics.push({
+          provider: task.provider,
+          status: isCircuit ? "circuit_open" : "error",
+          latencyMs,
+          count: 0,
+          message: err instanceof Error ? err.message : String(err),
+        });
+        logger.warn("federated-search", `Provider ${task.provider} failed`, {
+          latencyMs,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return [];
+      }
+    })
+  );
+
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") {
+      collected.push(...outcome.value);
+    }
+  }
+
+  const merged = deduplicateAndMergeCandidates(collected).slice(0, limit * 2);
+
+  if (merged.length > 0) {
+    try {
+      const payloadJson = JSON.stringify({ items: merged, diagnostics });
+      await db
+        .insert(externalSearchCache)
+        .values({
+          cacheKey,
+          payloadJson,
+          expiresAt: Date.now() + CACHE_TTL_MS,
+        })
+        .onConflictDoUpdate({
+          target: externalSearchCache.cacheKey,
+          set: {
+            payloadJson,
+            expiresAt: Date.now() + CACHE_TTL_MS,
+          },
+        });
+    } catch (err) {
+      logger.warn("federated-search", "Cache write skipped", { error: String(err) });
+    }
+  }
+
+  return {
+    query,
+    cached: false,
+    items: merged,
+    diagnostics,
+  };
+}

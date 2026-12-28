@@ -1,0 +1,126 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme="obsidian"] {
+  --bg-canvas: #090807;
+  --bg-surface: #11100e;
+  --bg-elevated: #191714;
+  --bg-sunken: #050504;
+
+  --ink-primary: #eae3d5;
+  --ink-secondary: #a49a8b;
+  --ink-tertiary: #6e6559;
+
+  --border-iron: #26221d;
+  --border-strong: #3f382e;
+
+  --accent-bronze: #a88752;
+  --accent-bronze-bright: #cfa96e;
+  --accent-bronze-dim: rgba(168, 135, 82, 0.14);
+
+  --accent-carmine: #7e2222;
+  --accent-carmine-ink: #d97575;
+  --accent-verdigris: #4e7a69;
+}
+
+[data-theme="vellum"] {
+  --bg-canvas: #e9e2d1;
+  --bg-surface: #f2ece0;
+  --bg-elevated: #faf6ee;
+  --bg-sunken: #ded5c1;
+
+  --ink-primary: #171411;
+  --ink-secondary: #514a40;
+  --ink-tertiary: #7e7364;
+
+  --border-iron: #ccc1ab;
+  --border-strong: #a7987e;
+
+  --accent-bronze: #7a5a28;
+  --accent-bronze-bright: #593e15;
+  --accent-bronze-dim: rgba(122, 90, 40, 0.12);
+
+  --accent-carmine: #851e1e;
+  --accent-carmine-ink: #851e1e;
+  --accent-verdigris: #2f5c4b;
+}
+
+* {
+  border-radius: 0px;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-feature-settings: "kern" 1, "liga" 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle organic stone/vellum grain without gradients */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* Architectural bronze corner miters */
+.arch-frame {
+  position: relative;
+}
+
+.arch-frame::before,
+.arch-frame::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+  transition: border-color 0.2s ease;
+}
+
+.arch-frame::before {
+  top: -1px;
+  left: -1px;
+  border-top: 1px solid var(--accent-bronze);
+  border-left: 1px solid var(--accent-bronze);
+}
+
+.arch-frame::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 1px solid var(--accent-bronze);
+  border-right: 1px solid var(--accent-bronze);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-sunken);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-bronze);
+}
