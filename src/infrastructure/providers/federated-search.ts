@@ -6,7 +6,9 @@ import { logger } from "@/infrastructure/logger/logger";
 import { CircuitOpenError, executeWithResilience } from "./circuit-breaker";
 import { searchAppleBooksCatalog } from "./apple-books";
 import { searchCrossrefBooks } from "./crossref";
+import { searchFantLab } from "./fantlab";
 import { searchGoogleBooks } from "./google-books";
+import { searchInternetArchive } from "./internet-archive";
 import { searchOpenLibrary } from "./open-library";
 import { searchGutendex } from "./gutendex";
 import type { ExternalBookCandidate, FederatedSearchResult, ProviderDiagnostic } from "./types";
@@ -69,7 +71,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     return { query, cached: false, items: [], diagnostics: [] };
   }
 
-  const cacheKey = `q:${query.toLowerCase()}:l:${limit}`;
+  const cacheKey = `q:v3:${query.toLowerCase()}:l:${limit}`;
   const db = await ensureDbReady();
 
   try {
@@ -101,9 +103,14 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     run: (signal: AbortSignal) => Promise<ExternalBookCandidate[]>;
   }> = [
     {
-      provider: "open_library",
-      timeoutMs: 6000,
-      run: (signal) => searchOpenLibrary(query, limit, signal),
+      provider: "fantlab",
+      timeoutMs: 5000,
+      run: (signal) => searchFantLab(query, limit, signal),
+    },
+    {
+      provider: "google_books",
+      timeoutMs: 4500,
+      run: (signal) => searchGoogleBooks(query, limit, signal),
     },
     {
       provider: "apple_books",
@@ -111,14 +118,19 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
       run: (signal) => searchAppleBooksCatalog(query, limit, signal),
     },
     {
+      provider: "open_library",
+      timeoutMs: 6000,
+      run: (signal) => searchOpenLibrary(query, limit, signal),
+    },
+    {
+      provider: "internet_archive",
+      timeoutMs: 5500,
+      run: (signal) => searchInternetArchive(query, Math.min(limit, 8), signal),
+    },
+    {
       provider: "crossref",
       timeoutMs: 5500,
       run: (signal) => searchCrossrefBooks(query, Math.min(limit, 8), signal),
-    },
-    {
-      provider: "google_books",
-      timeoutMs: 4000,
-      run: (signal) => searchGoogleBooks(query, limit, signal),
     },
     {
       provider: "gutendex",

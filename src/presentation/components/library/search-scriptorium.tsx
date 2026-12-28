@@ -71,6 +71,8 @@ export function SearchScriptorium({
   const [mCodexIds, setMCodexIds] = useState<string[]>([]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const resultsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [canAutoFocus, setCanAutoFocus] = useState(false);
 
   const { haptic, bindBackButton } = useArchiveEnvironment();
   const { notify } = useArchiveNotice();
@@ -90,6 +92,16 @@ export function SearchScriptorium({
     }, 380);
     return () => clearTimeout(timer);
   }, [rawQuery]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Avoid jarring keyboard jump on phones: auto-focus only on desktop widths
+    setCanAutoFocus(window.matchMedia("(min-width: 640px)").matches);
+  }, [open]);
+
+  useEffect(() => {
+    resultsScrollRef.current?.scrollTo({ top: 0 });
+  }, [debouncedQuery, tab]);
 
   // Optional native BarcodeDetector ISBN-13 camera scanner for mobile devices
   useEffect(() => {
@@ -267,10 +279,10 @@ export function SearchScriptorium({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Пополнение Книгохранилища</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="text-[10px] leading-relaxed sm:text-[11px]">
             ФЕДЕРАТИВНЫЙ ПОИСК ПО ОТКРЫТЫМ РЕЕСТРАМ И РУЧНОЙ СКРИПТОРИЙ
           </DialogDescription>
         </DialogHeader>
@@ -278,19 +290,23 @@ export function SearchScriptorium({
         <Tabs
           value={tab}
           onValueChange={(v) => setTab(v as "federated" | "manual")}
-          className="flex flex-1 flex-col overflow-hidden"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <TabsList className="w-full px-5">
-            <TabsTrigger value="federated">Открытые источники</TabsTrigger>
-            <TabsTrigger value="manual">Ручной скрипторий</TabsTrigger>
+          <TabsList className="w-full px-0 sm:px-5">
+            <TabsTrigger value="federated" className="flex-1 sm:flex-none">
+              Открытые источники
+            </TabsTrigger>
+            <TabsTrigger value="manual" className="flex-1 sm:flex-none">
+              Ручной скрипторий
+            </TabsTrigger>
           </TabsList>
 
           {/* TAB 1: FEDERATED OPEN-SOURCE SEARCH */}
           <TabsContent
             value="federated"
-            className="flex flex-1 flex-col overflow-hidden p-5 space-y-4"
+            className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-3 sm:gap-4 sm:p-5"
           >
-            <div className="flex gap-2">
+            <div className="flex shrink-0 gap-2">
               <div className="relative flex-1">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-bronze"
@@ -298,11 +314,13 @@ export function SearchScriptorium({
                 />
                 <input
                   type="text"
+                  inputMode="search"
+                  enterKeyHint="search"
                   value={rawQuery}
                   onChange={(e) => setRawQuery(e.target.value)}
-                  placeholder="Заглавие, автор или ISBN (например: Гомер Илиада, 9785171061548)..."
-                  autoFocus
-                  className="h-10 w-full border border-iron-strong bg-sunken pl-9 pr-8 text-sm text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none"
+                  placeholder="Заглавие, автор или ISBN (например: Мастер и Маргарита, 9785171061548)..."
+                  autoFocus={canAutoFocus}
+                  className="h-11 w-full border border-iron-strong bg-sunken pl-9 pr-9 text-base text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none sm:h-10 sm:text-sm"
                 />
                 {rawQuery && (
                   <button
@@ -323,73 +341,96 @@ export function SearchScriptorium({
                 type="button"
                 onClick={() => setScannerOpen((prev) => !prev)}
                 className={cn(
-                  "inline-flex h-10 shrink-0 items-center gap-2 border px-3 font-mono text-xs uppercase tracking-rubric transition-colors",
+                  "inline-flex h-11 shrink-0 touch-manipulation items-center gap-2 border px-3 font-mono text-xs uppercase tracking-rubric transition-colors sm:h-10",
                   scannerOpen
                     ? "border-bronze bg-bronze-dim text-bronze-bright"
                     : "border-iron bg-elevated text-ink-muted hover:border-bronze/60 hover:text-ink"
                 )}
                 title="Сканировать штрихкод ISBN-13 камерой"
+                aria-label="Сканировать штрихкод ISBN-13 камерой"
               >
                 <ScanLine className="h-4 w-4 text-bronze" strokeWidth={1.5} />
                 <span className="hidden sm:inline">ISBN</span>
               </button>
             </div>
 
-            {/* Quick Classical / Modern Query Suggestions when empty */}
-            {debouncedQuery.length < 2 && !scannerOpen && (
-              <div className="border border-iron bg-sunken/50 p-4 space-y-3">
-                <p className="font-mono text-[10px] uppercase tracking-inscription text-ink-faint">
-                  Подключённые открытые библиографические базы
-                </p>
-                <div className="grid gap-2 sm:grid-cols-4 font-mono text-xs">
-                  <div className="border border-iron bg-surface p-2.5">
-                    <div className="text-bronze">OPEN LIBRARY</div>
-                    <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                      Мировой свод Internet Archive, ISBN и первоиздания
+            <div
+              ref={resultsScrollRef}
+              className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5 sm:space-y-4"
+            >
+              {/* Quick Classical / Modern Query Suggestions when empty */}
+              {debouncedQuery.length < 2 && !scannerOpen && (
+                <div className="border border-iron bg-sunken/50 p-3 space-y-3 sm:p-4">
+                  <p className="font-mono text-[10px] uppercase tracking-inscription text-ink-faint">
+                    Подключённые открытые библиографические базы
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-xs sm:grid-cols-3 lg:grid-cols-4 sm:gap-2">
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">FANTLAB</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Российские издательства: АСТ, Эксмо, Азбука, серии и ISBN
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">GOOGLE BOOKS</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Крупнейший индекс, русскоязычные издания любых издательств
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">BOOKS CATALOG</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Русские и мировые электронные издания, аннотации, обложки
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">OPEN LIBRARY</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Мировой свод Internet Archive, ISBN и первоиздания
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">INTERNET ARCHIVE</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Оцифрованные книги и тексты из открытых коллекций
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">CROSSREF</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Академические монографии, научные труды и издательства
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">GUTENBERG</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Античный и классический корпус текстов
+                      </div>
                     </div>
                   </div>
-                  <div className="border border-iron bg-surface p-2.5">
-                    <div className="text-bronze">BOOKS CATALOG</div>
-                    <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                      Русскоязычные и актуальные издания, аннотации, обложки
-                    </div>
-                  </div>
-                  <div className="border border-iron bg-surface p-2.5">
-                    <div className="text-bronze">CROSSREF ISBN</div>
-                    <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                      Академические монографии, научные труды и издательства
-                    </div>
-                  </div>
-                  <div className="border border-iron bg-surface p-2.5">
-                    <div className="text-bronze">GOOGLE / GUTENBERG</div>
-                    <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                      Международный индекс и античный классический корпус
-                    </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 sm:gap-2 sm:pt-1">
+                    <span className="font-mono text-[10px] uppercase text-ink-faint">Примеры:</span>
+                    {[
+                      "Мастер и Маргарита",
+                      "Стивен Кинг",
+                      "Фукидид История",
+                      "Платон Государство",
+                    ].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => {
+                          setRawQuery(sample);
+                          setDebouncedQuery(sample);
+                        }}
+                        className="border border-iron bg-surface px-2 py-1 font-serif text-xs text-ink-muted transition-colors hover:border-bronze hover:text-ink"
+                      >
+                        {sample}
+                      </button>
+                    ))}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <span className="font-mono text-[10px] uppercase text-ink-faint">Примеры:</span>
-                  {[
-                    "Фукидид История",
-                    "Борхес Вавилонская библиотека",
-                    "Платон Государство",
-                    "Мэри Шелли Франкенштейн",
-                  ].map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      onClick={() => {
-                        setRawQuery(sample);
-                        setDebouncedQuery(sample);
-                      }}
-                      className="border border-iron bg-surface px-2 py-0.5 font-serif text-xs text-ink-muted transition-colors hover:border-bronze hover:text-ink"
-                    >
-                      {sample}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+              )}
 
             {/* Camera ISBN Scanner Viewport */}
             {scannerOpen && (
@@ -442,8 +483,8 @@ export function SearchScriptorium({
               </div>
             )}
 
-            {/* Results Scroll Area */}
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+            {/* Results */}
+            <div className="space-y-2.5">
               {searchResult.isFetching && (
                 <div className="flex items-center justify-center gap-2.5 py-12 font-mono text-xs uppercase tracking-rubric text-bronze">
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -470,9 +511,9 @@ export function SearchScriptorium({
                   return (
                     <div
                       key={item.fingerprint}
-                      className="flex flex-col gap-3 border border-iron bg-elevated/40 p-3.5 sm:flex-row"
+                      className="flex gap-3 border border-iron bg-elevated/40 p-2.5 sm:p-3.5"
                     >
-                      <div className="h-28 w-20 shrink-0 overflow-hidden border border-iron bg-sunken">
+                      <div className="h-24 w-16 shrink-0 overflow-hidden border border-iron bg-sunken sm:h-28 sm:w-20">
                         {item.coverUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
@@ -552,10 +593,11 @@ export function SearchScriptorium({
                   );
                 })}
             </div>
+            </div>
           </TabsContent>
 
           {/* TAB 2: MANUAL SCRIPTORIUM */}
-          <TabsContent value="manual" className="flex-1 overflow-y-auto p-5">
+          <TabsContent value="manual" className="min-h-0 flex-1 overflow-y-auto p-3 safe-bottom sm:p-5">
             <form onSubmit={handleManualSubmit} className="space-y-4">
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <div className="sm:col-span-2">

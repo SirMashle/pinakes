@@ -160,41 +160,45 @@ export default function PinakesHomePage() {
               setStatusFilter(val as ReadingStatus | "ALL");
             }}
           >
-            <TabsList className="w-full border-b-0">
-              <TabsTrigger value="ALL">
-                <span>Весь свод</span>
+            <TabsList className="grid w-full grid-cols-5 border-b-0 sm:flex">
+              <TabsTrigger value="ALL" className="w-full px-1 text-[10px] sm:w-auto sm:px-4 sm:text-xs">
+                <span className="sm:hidden">Все</span>
+                <span className="hidden sm:inline">Весь свод</span>
                 {summary && (
-                  <span className="text-[10px] opacity-70">[{summary.total}]</span>
+                  <span className="hidden text-[10px] opacity-70 sm:inline">
+                    [{summary.total}]
+                  </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="IN_LECTIONE">
+              <TabsTrigger value="IN_LECTIONE" className="w-full px-1 text-[10px] sm:w-auto sm:px-4 sm:text-xs">
                 <span>Читаю</span>
                 {summary && (
-                  <span className="text-[10px] opacity-70">
+                  <span className="hidden text-[10px] opacity-70 sm:inline">
                     [{summary.byStatus.IN_LECTIONE}]
                   </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="DESIDERATUM">
-                <span>Хочу прочитать</span>
+              <TabsTrigger value="DESIDERATUM" className="w-full px-1 text-[10px] sm:w-auto sm:px-4 sm:text-xs">
+                <span className="sm:hidden">Хочу</span>
+                <span className="hidden sm:inline">Хочу прочитать</span>
                 {summary && (
-                  <span className="text-[10px] opacity-70">
+                  <span className="hidden text-[10px] opacity-70 sm:inline">
                     [{summary.byStatus.DESIDERATUM}]
                   </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="LECTUM">
+              <TabsTrigger value="LECTUM" className="w-full px-1 text-[10px] sm:w-auto sm:px-4 sm:text-xs">
                 <span>Прочитано</span>
                 {summary && (
-                  <span className="text-[10px] opacity-70">
+                  <span className="hidden text-[10px] opacity-70 sm:inline">
                     [{summary.byStatus.LECTUM}]
                   </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="RELICTUM">
+              <TabsTrigger value="RELICTUM" className="w-full px-1 text-[10px] sm:w-auto sm:px-4 sm:text-xs">
                 <span>Отложено</span>
                 {summary && (
-                  <span className="text-[10px] opacity-70">
+                  <span className="hidden text-[10px] opacity-70 sm:inline">
                     [{summary.byStatus.RELICTUM}]
                   </span>
                 )}
@@ -215,7 +219,7 @@ export default function PinakesHomePage() {
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
               placeholder="Поиск внутри вашего архива (заглавие, автор, ISBN)..."
-              className="h-9 w-full border border-iron bg-surface pl-8 pr-8 text-xs text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none"
+              className="h-10 w-full border border-iron bg-surface pl-8 pr-8 text-base text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none sm:h-9 sm:text-xs"
             />
             {localSearch && (
               <button
@@ -300,7 +304,7 @@ export default function PinakesHomePage() {
               ))}
             </div>
           ) : books.length === 0 ? (
-            <div className="arch-frame mx-auto my-10 max-w-lg border border-iron bg-surface p-8 text-center space-y-4">
+            <div className="arch-frame relative mx-auto my-10 max-w-lg border border-iron bg-surface p-8 text-center space-y-4">
               <p className="font-mono text-[10px] uppercase tracking-inscription text-bronze">
                 VACUUM ARCHIVUM
               </p>
@@ -308,8 +312,9 @@ export default function PinakesHomePage() {
                 В выбранной рубрике фолиантов не числится
               </h2>
               <p className="text-xs leading-relaxed text-ink-muted">
-                Обратитесь к федеративному поиску по открытым библиографическим базам (Google Books,
-                Open Library, Project Gutenberg) или занесите редкое издание вручную через скрипторий.
+                Обратитесь к федеративному поиску по открытым библиографическим базам (FantLab, Google
+                Books, Books Catalog, Open Library, Internet Archive, Crossref, Gutenberg) или занесите
+                редкое издание вручную через скрипторий.
               </p>
               <div className="pt-2">
                 <button
@@ -355,7 +360,7 @@ export default function PinakesHomePage() {
           <GothicDivider />
           <div className="flex flex-col items-center justify-between gap-2 text-center font-mono text-[10px] uppercase tracking-inscription text-ink-faint sm:flex-row">
             <span>PINAKES · ΠΙΝΑΚΕΣ · БИБЛИОГРАФИЧЕСКИЙ СВОД</span>
-            <span>OPEN LIBRARY · BOOKS CATALOG · CROSSREF · GOOGLE BOOKS · GUTENBERG</span>
+            <span>FANTLAB · GOOGLE BOOKS · OPEN LIBRARY · INTERNET ARCHIVE · CROSSREF · GUTENBERG</span>
           </div>
         </div>
       </footer>

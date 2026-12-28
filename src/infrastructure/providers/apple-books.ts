@@ -11,16 +11,10 @@ interface AppleEbookItem {
   artworkUrl100?: string;
 }
 
+import { stripHtmlToText } from "./text";
+
 function stripHtml(text?: string): string | null {
-  if (!text) return null;
-  const cleaned = text
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&quot;/gi, '"')
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 0 ? cleaned : null;
+  return stripHtmlToText(text, 3000);
 }
 
 export async function searchAppleBooksCatalog(

@@ -9,6 +9,9 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "covers.openlibrary.org" },
       { protocol: "https", hostname: "www.gutenberg.org" },
       { protocol: "https", hostname: "**.mzstatic.com" },
+      { protocol: "https", hostname: "fantlab.ru" },
+      { protocol: "https", hostname: "archive.org" },
+      { protocol: "https", hostname: "**.archive.org" },
     ],
   },
   headers: async () => [

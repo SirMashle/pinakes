@@ -278,7 +278,7 @@ export function FolioInspector({ bookId, codices, onClose }: FolioInspectorProps
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="sm:max-w-3xl">
         {isLoading || !book ? (
           <div className="p-12 text-center">
             <DialogTitle className="sr-only">Загрузка формуляра</DialogTitle>
@@ -287,15 +287,15 @@ export function FolioInspector({ bookId, codices, onClose }: FolioInspectorProps
         ) : (
           <>
             <DialogHeader>
-              <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-inscription text-bronze">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[9px] uppercase leading-relaxed tracking-rubric text-bronze sm:text-[10px] sm:tracking-inscription">
                 <span>{formatCatalogIndex(book.catalogNumber)}</span>
                 <span>·</span>
                 <span>ИСТОЧНИК: {SOURCE_LABELS[book.source]}</span>
               </div>
-              <DialogTitle className="font-serif text-2xl font-semibold leading-tight">
+              <DialogTitle className="line-clamp-2 font-serif text-xl font-semibold leading-tight sm:text-2xl">
                 {book.title}
               </DialogTitle>
-              <DialogDescription className="normal-case font-sans text-xs tracking-normal text-ink-muted">
+              <DialogDescription className="line-clamp-2 font-sans text-xs normal-case tracking-normal text-ink-muted">
                 {book.authors.join(", ")}
                 {book.publishedYear ? ` · ${formatAnno(book.publishedYear)}` : ""}
               </DialogDescription>
@@ -304,24 +304,30 @@ export function FolioInspector({ bookId, codices, onClose }: FolioInspectorProps
             <Tabs
               value={activeTab}
               onValueChange={(v) => setActiveTab(v as "reading" | "marginalia" | "passport")}
-              className="flex flex-1 flex-col overflow-hidden"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
-              <TabsList className="w-full px-5">
-                <TabsTrigger value="reading">Формуляр и Чтение</TabsTrigger>
-                <TabsTrigger value="marginalia">
-                  Маргиналии [{notes.length}]
+              <TabsList className="grid w-full grid-cols-3 px-0 sm:flex sm:px-5">
+                <TabsTrigger value="reading" className="w-full sm:w-auto">
+                  <span className="sm:hidden">Чтение</span>
+                  <span className="hidden sm:inline">Формуляр и Чтение</span>
                 </TabsTrigger>
-                <TabsTrigger value="passport">Паспорт издания</TabsTrigger>
+                <TabsTrigger value="marginalia" className="w-full sm:w-auto">
+                  Маргиналии&nbsp;[{notes.length}]
+                </TabsTrigger>
+                <TabsTrigger value="passport" className="w-full sm:w-auto">
+                  <span className="sm:hidden">Паспорт</span>
+                  <span className="hidden sm:inline">Паспорт издания</span>
+                </TabsTrigger>
               </TabsList>
 
               {/* TAB 1: READING, PROGRESS, ROMAN VERDICT & CODICES */}
               <TabsContent
                 value="reading"
-                className="flex-1 overflow-y-auto p-5 space-y-5"
+                className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4 safe-bottom sm:p-5 sm:space-y-5"
               >
                 {/* Top Folio Overview */}
-                <div className="flex flex-col gap-4 sm:flex-row">
-                  <div className="h-44 w-32 shrink-0 overflow-hidden border border-iron bg-sunken">
+                <div className="flex gap-3 sm:gap-4">
+                  <div className="h-32 w-[88px] shrink-0 overflow-hidden border border-iron bg-sunken sm:h-44 sm:w-32">
                     {book.coverUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
@@ -549,7 +555,7 @@ export function FolioInspector({ bookId, codices, onClose }: FolioInspectorProps
               {/* TAB 2: MARGINALIA (QUOTES & NOTES) */}
               <TabsContent
                 value="marginalia"
-                className="flex-1 overflow-y-auto p-5 space-y-5"
+                className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4 safe-bottom sm:p-5 sm:space-y-5"
               >
                 <form
                   onSubmit={handleAddMarginalia}
@@ -686,7 +692,7 @@ export function FolioInspector({ bookId, codices, onClose }: FolioInspectorProps
               {/* TAB 3: BIBLIOGRAPHIC PASSPORT & DANGER ZONE */}
               <TabsContent
                 value="passport"
-                className="flex-1 overflow-y-auto p-5 space-y-5"
+                className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4 safe-bottom sm:p-5 sm:space-y-5"
               >
                 <form onSubmit={handleSavePassport} className="space-y-3.5">
                   <div className="grid gap-3 sm:grid-cols-2">

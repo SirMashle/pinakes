@@ -95,7 +95,7 @@ export function ArchivePortability({ open, onOpenChange }: ArchivePortabilityPro
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Суверенитет Данных и Резервный Свод</DialogTitle>
           <DialogDescription>ЭКСПОРТ И ИМПОРТ КАТАЛОГА PINAKES</DialogDescription>

@@ -91,7 +91,15 @@ export async function executeWithResilience<T>(
 
 export function getProvidersHealthSnapshot(): Record<string, BreakerRecord> {
   const out: Record<string, BreakerRecord> = {};
-  for (const name of ["open_library", "apple_books", "crossref", "google_books", "gutendex"]) {
+  for (const name of [
+    "fantlab",
+    "open_library",
+    "google_books",
+    "apple_books",
+    "internet_archive",
+    "crossref",
+    "gutendex",
+  ]) {
     out[name] = { ...getRecord(name) };
   }
   return out;

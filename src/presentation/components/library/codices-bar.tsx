@@ -116,7 +116,7 @@ export function CodicesBar({ codices, activeCodexId, onSelectCodex }: CodicesBar
       </button>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Таблицы и Тематические Своды</DialogTitle>
             <DialogDescription>CODICES · КЛАССИФИКАЦИЯ БИБЛИОТЕКИ</DialogDescription>

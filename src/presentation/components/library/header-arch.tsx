@@ -6,7 +6,6 @@ import type { LibrarySummary } from "@/domain/entities/book";
 import { toRoman } from "@/domain/value-objects/roman";
 import { useArchiveEnvironment } from "@/presentation/telegram/telegram-provider";
 import { PinakesSeal } from "@/presentation/components/ornaments/engravings";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/presentation/components/ui/tooltip";
 
 interface HeaderArchProps {
   summary: LibrarySummary | undefined;
@@ -76,52 +75,46 @@ export function HeaderArch({
                 haptic("light");
                 onOpenSearch();
               }}
-              className="inline-flex h-10 flex-1 sm:flex-initial items-center justify-center gap-2.5 border border-bronze bg-bronze-dim px-4 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
+              className="inline-flex h-10 flex-1 touch-manipulation items-center justify-center gap-2.5 border border-bronze bg-bronze-dim px-4 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas active:bg-bronze"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Внести фолиант</span>
             </button>
 
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => {
-                    haptic("selection");
-                    onOpenArchiveModal();
-                  }}
-                  className="inline-flex h-10 items-center justify-center gap-2 border border-iron bg-elevated px-3.5 font-mono text-xs uppercase tracking-rubric text-ink-muted transition-colors hover:border-bronze/60 hover:text-ink"
-                  aria-label="Экспорт и импорт архива"
-                >
-                  <Archive className="h-3.5 w-3.5 text-bronze" strokeWidth={1.4} />
-                  <span className="hidden sm:inline">Реестр</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>Экспорт и импорт архива (JSON / CSV)</TooltipContent>
-            </Tooltip>
+            <button
+              type="button"
+              onClick={() => {
+                haptic("selection");
+                onOpenArchiveModal();
+              }}
+              title="Экспорт и импорт архива (JSON / CSV)"
+              className="inline-flex h-10 min-w-10 touch-manipulation items-center justify-center gap-2 border border-iron bg-elevated px-3 font-mono text-xs uppercase tracking-rubric text-ink-muted transition-colors hover:border-bronze/60 hover:text-ink active:bg-bronze-dim"
+              aria-label="Экспорт и импорт архива"
+            >
+              <Archive className="h-4 w-4 text-bronze" strokeWidth={1.4} />
+              <span className="hidden sm:inline">Реестр</span>
+            </button>
 
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => {
-                    haptic("selection");
-                    toggleTheme();
-                  }}
-                  className="inline-flex h-10 w-10 items-center justify-center border border-iron bg-elevated text-ink-muted transition-colors hover:border-bronze/60 hover:text-ink"
-                  aria-label="Переключить материал поверхности"
-                >
-                  {theme === "obsidian" ? (
-                    <Sun className="h-4 w-4 text-bronze" strokeWidth={1.4} />
-                  ) : (
-                    <Moon className="h-4 w-4 text-bronze" strokeWidth={1.4} />
-                  )}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {theme === "obsidian" ? "Светлый пергамент (Vellum)" : "Ночной обсидиан (Obsidian)"}
-              </TooltipContent>
-            </Tooltip>
+            <button
+              type="button"
+              onClick={() => {
+                haptic("selection");
+                toggleTheme();
+              }}
+              title={
+                theme === "obsidian"
+                  ? "Светлый пергамент (Vellum)"
+                  : "Ночной обсидиан (Obsidian)"
+              }
+              className="inline-flex h-10 w-10 touch-manipulation items-center justify-center border border-iron bg-elevated text-ink-muted transition-colors hover:border-bronze/60 hover:text-ink active:bg-bronze-dim"
+              aria-label="Переключить материал поверхности"
+            >
+              {theme === "obsidian" ? (
+                <Sun className="h-4 w-4 text-bronze" strokeWidth={1.4} />
+              ) : (
+                <Moon className="h-4 w-4 text-bronze" strokeWidth={1.4} />
+              )}
+            </button>
           </div>
         </div>
 

@@ -21,6 +21,8 @@ interface GoogleVolumeItem {
   };
 }
 
+import { stripHtmlToText } from "./text";
+
 function sanitizeGoogleCover(url?: string): string | null {
   if (!url) return null;
   return url
@@ -37,9 +39,7 @@ function parseYear(raw?: string): number | null {
 }
 
 function stripHtml(text?: string): string | null {
-  if (!text) return null;
-  const cleaned = text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  return cleaned.length > 0 ? cleaned : null;
+  return stripHtmlToText(text, 4000);
 }
 
 export async function searchGoogleBooks(

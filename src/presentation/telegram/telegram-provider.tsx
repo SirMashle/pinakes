@@ -116,6 +116,32 @@ export function ArchiveEnvironmentProvider({ children }: { children: React.React
     }
   }, [theme]);
 
+  // Sync layout to the visible viewport so mobile keyboards do not cover dialogs
+  useEffect(() => {
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+
+    const applyViewport = () => {
+      const height = vv ? vv.height : window.innerHeight;
+      const top = vv ? vv.offsetTop : 0;
+      root.style.setProperty("--vvh", `${Math.round(height)}px`);
+      root.style.setProperty("--vv-top", `${Math.round(top)}px`);
+    };
+
+    applyViewport();
+    vv?.addEventListener("resize", applyViewport);
+    vv?.addEventListener("scroll", applyViewport);
+    window.addEventListener("resize", applyViewport);
+    window.addEventListener("orientationchange", applyViewport);
+
+    return () => {
+      vv?.removeEventListener("resize", applyViewport);
+      vv?.removeEventListener("scroll", applyViewport);
+      window.removeEventListener("resize", applyViewport);
+      window.removeEventListener("orientationchange", applyViewport);
+    };
+  }, []);
+
   const setTheme = useCallback((next: ArchiveTheme) => {
     setThemeState(next);
   }, []);
@@ -126,32 +152,28 @@ export function ArchiveEnvironmentProvider({ children }: { children: React.React
 
   const haptic = useCallback(
     (kind: "selection" | "light" | "medium" | "success" | "warning" | "error") => {
-      const hf = window.Telegram?.WebApp?.HapticFeedback;
-      if (hf) {
-        try {
+      try {
+        const hf = window.Telegram?.WebApp?.HapticFeedback;
+        if (hf) {
           if (kind === "selection") hf.selectionChanged();
           else if (kind === "light" || kind === "medium") hf.impactOccurred(kind);
           else hf.notificationOccurred(kind);
           return;
-        } catch {
-          // fallback below
         }
-      }
-      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-        try {
+        if (typeof navigator !== "undefined" && "vibrate" in navigator) {
           navigator.vibrate(kind === "error" ? [15, 30, 15] : 8);
-        } catch {
-          // silent
         }
+      } catch {
+        // Haptic feedback must never block UI actions
       }
     },
     []
   );
 
   const bindBackButton = useCallback((handler: (() => void) | null) => {
-    const bb = window.Telegram?.WebApp?.BackButton;
-    if (!bb) return;
     try {
+      const bb = window.Telegram?.WebApp?.BackButton;
+      if (!bb) return;
       if (handler) {
         bb.show();
         bb.onClick(handler);
