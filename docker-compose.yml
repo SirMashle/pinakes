@@ -8,6 +8,9 @@ services:
       - DATABASE_URL=file:/app/data/pinakes.db
     volumes:
       - ./data:/app/data
+    # Keep Next.js runtime cache (fetch/ISR) in RAM so it never fills the SSD
+    tmpfs:
+      - /app/.next/cache:size=128m
     expose:
       - "3000"
     logging:
