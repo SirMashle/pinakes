@@ -12,6 +12,7 @@ import { searchGoogleBooks } from "./google-books";
 import { searchInternetArchive } from "./internet-archive";
 import { searchOpenLibrary } from "./open-library";
 import { searchRslByIsbn } from "./rsl";
+import { enrichMissingCovers } from "./cover-enrichment";
 import { searchGutendex } from "./gutendex";
 import type { ExternalBookCandidate, FederatedSearchResult, ProviderDiagnostic } from "./types";
 
@@ -138,7 +139,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     return { query, cached: false, items: [], diagnostics: [] };
   }
 
-  const cacheKey = `q:v6:${query.toLowerCase()}:l:${limit}`;
+  const cacheKey = `q:v7:${query.toLowerCase()}:l:${limit}`;
   const db = await ensureDbReady();
 
   try {
@@ -263,6 +264,9 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
   const merged = rankFederatedCandidates(
     deduplicateAndMergeCandidates(collected)
   ).slice(0, limit * 3);
+
+  // Pull missing covers / annotations from the official АСТ catalog and Open Library
+  await enrichMissingCovers(merged);
 
   if (merged.length > 0) {
     try {

@@ -68,17 +68,20 @@ export function FolioMonogramCover({
   title,
   author,
   catalogNumber,
+  compact = false,
   className,
 }: {
   title: string;
   author?: string;
   catalogNumber?: number;
+  compact?: boolean;
   className?: string;
 }) {
   return (
     <div
       className={cn(
-        "relative flex h-full w-full flex-col justify-between overflow-hidden bg-sunken p-3 text-center border border-iron select-none",
+        "relative flex h-full w-full select-none flex-col justify-between overflow-hidden border border-iron bg-sunken text-center",
+        compact ? "p-1" : "p-2.5 sm:p-3",
         className
       )}
     >
@@ -86,7 +89,10 @@ export function FolioMonogramCover({
       <svg
         viewBox="0 0 120 170"
         fill="none"
-        className="pointer-events-none absolute inset-0 h-full w-full text-bronze/25"
+        className={cn(
+          "pointer-events-none absolute inset-0 h-full w-full text-bronze/25",
+          compact && "opacity-70"
+        )}
         preserveAspectRatio="none"
       >
         <rect x="5" y="5" width="110" height="160" stroke="currentColor" strokeWidth="0.8" />
@@ -99,20 +105,44 @@ export function FolioMonogramCover({
         <circle cx="60" cy="34" r="5" stroke="currentColor" strokeWidth="0.7" />
       </svg>
 
-      <div className="relative z-10 pt-1">
-        <span className="font-mono text-[9px] uppercase tracking-inscription text-bronze">
+      <div className={cn("relative z-10", compact ? "pt-0.5" : "pt-0.5")}>
+        <span
+          className={cn(
+            "font-mono uppercase text-bronze",
+            compact
+              ? "text-[6px] leading-none tracking-[0.12em]"
+              : "text-[9px] tracking-inscription"
+          )}
+        >
           {catalogNumber ? `TAB. ${toRoman(catalogNumber)}` : "EX LIBRIS"}
         </span>
       </div>
 
-      <div className="relative z-10 my-auto px-1.5">
-        <p className="line-clamp-4 font-serif text-sm font-medium leading-snug text-ink">
+      <div
+        className={cn(
+          "relative z-10 my-auto flex items-center justify-center",
+          compact ? "px-0.5 py-0.5" : "px-1.5 py-1"
+        )}
+      >
+        <p
+          className={cn(
+            "w-full break-words font-serif font-medium text-ink",
+            compact
+              ? "line-clamp-3 text-[8px] leading-[1.15]"
+              : "line-clamp-4 text-xs leading-snug sm:text-sm"
+          )}
+        >
           {title}
         </p>
       </div>
 
-      <div className="relative z-10 pb-0.5">
-        <p className="truncate font-mono text-[9px] uppercase tracking-wider text-ink-muted">
+      <div className={cn("relative z-10", compact ? "pb-0.5" : "pb-0.5")}>
+        <p
+          className={cn(
+            "truncate font-mono uppercase text-ink-muted",
+            compact ? "text-[6px] leading-none tracking-wide" : "text-[9px] tracking-wider"
+          )}
+        >
           {author ?? "Аноним"}
         </p>
       </div>

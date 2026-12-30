@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
+import { Check, Flashlight, FlashlightOff, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
 import {
   cleanIsbn,
   formatIsbnDisplay,
@@ -23,6 +23,10 @@ import {
   useExternalBookSearch,
 } from "@/presentation/hooks/use-library";
 import { useArchiveEnvironment } from "@/presentation/telegram/telegram-provider";
+import {
+  SCAN_CONFIRMATIONS_REQUIRED,
+  ScanConsensus,
+} from "@/presentation/lib/isbn-scanner";
 import { FolioMonogramCover } from "@/presentation/components/ornaments/engravings";
 import {
   Dialog,
@@ -63,6 +67,10 @@ export function SearchScriptorium({
   const [addingKey, setAddingKey] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
+  const [scannerStatus, setScannerStatus] = useState("");
+  const [torchAvailable, setTorchAvailable] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
 
   // Manual form states
   const [mTitle, setMTitle] = useState("");
@@ -78,6 +86,8 @@ export function SearchScriptorium({
   const [mCodexIds, setMCodexIds] = useState<string[]>([]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const resultsScrollRef = useRef<HTMLDivElement | null>(null);
   const manualTitleRef = useRef<HTMLInputElement | null>(null);
   const [canAutoFocus, setCanAutoFocus] = useState(false);
@@ -111,74 +121,146 @@ export function SearchScriptorium({
     resultsScrollRef.current?.scrollTo({ top: 0 });
   }, [debouncedQuery, tab]);
 
-  // Optional native BarcodeDetector ISBN-13 camera scanner for mobile devices
+  // ISBN-13 barcode scanner: ZXing (pure JS, works in Safari/Telegram WebView too),
+  // high-resolution rear camera, checksum validation and 3-frame consensus.
   useEffect(() => {
     if (!scannerOpen) return;
-    let stream: MediaStream | null = null;
+
     let active = true;
-    let rafId: number | null = null;
+    let stream: MediaStream | null = null;
+    let controls: { stop: () => void } | null = null;
+    let accepted = false;
+    const consensus = new ScanConsensus(SCAN_CONFIRMATIONS_REQUIRED);
 
-    async function startCamera() {
-      setScannerError(null);
-      const BarcodeDetectorCtor = (
-        window as unknown as {
-          BarcodeDetector?: new (opts: { formats: string[] }) => {
-            detect: (el: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
-          };
-        }
-      ).BarcodeDetector;
+    setScannerError(null);
+    setScannerStatus("Инициализация камеры…");
+    setTorchAvailable(false);
+    setTorchOn(false);
 
-      if (!BarcodeDetectorCtor || !navigator.mediaDevices?.getUserMedia) {
+    async function startScanner() {
+      if (!navigator.mediaDevices?.getUserMedia) {
         setScannerError(
-          "Ваш браузер не поддерживает аппаратное распознавание EAN-13. Введите цифры ISBN вручную в строку поиска."
+          "Камера недоступна в этом браузере. Введите ISBN вручную в строку поиска."
         );
+        setScannerStatus("");
         return;
       }
 
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-        });
+        const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] =
+          await Promise.all([import("@zxing/browser"), import("@zxing/library")]);
+        if (!active) return;
+
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              aspectRatio: { ideal: 16 / 9 },
+            },
+          });
+        } catch {
+          // Fallback for devices rejecting high-resolution constraints
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: "environment" },
+          });
+        }
+
         if (!active) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        const detector = new BarcodeDetectorCtor({ formats: ["ean_13"] });
 
-        const scanLoop = async () => {
-          if (!active || !videoRef.current) return;
+        streamRef.current = stream;
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
           try {
-            const codes = await detector.detect(videoRef.current);
-            const found = codes.find((c) => c.rawValue && /^(978|979)\d{10}$/.test(c.rawValue));
-            if (found?.rawValue) {
-              haptic("success");
-              setRawQuery(found.rawValue);
-              setDebouncedQuery(found.rawValue);
-              setScannerOpen(false);
-              return;
-            }
+            const caps = (videoTrack.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
+              torch?: boolean;
+            };
+            if (caps.torch) setTorchAvailable(true);
           } catch {
-            // frame not ready
+            // torch detection is best-effort
           }
-          rafId = requestAnimationFrame(scanLoop);
-        };
+          try {
+            await videoTrack.applyConstraints({
+              advanced: [{ focusMode: "continuous" } as unknown as MediaTrackConstraintSet],
+            });
+          } catch {
+            // continuous autofocus is not supported on all cameras
+          }
+        }
 
-        rafId = requestAnimationFrame(scanLoop);
-      } catch {
-        setScannerError("Доступ к камере отклонён или устройство недоступно.");
+        const video = videoRef.current;
+        if (!video) return;
+
+        const hints = new Map<number, boolean | number[]>();
+        hints.set(DecodeHintType.TRY_HARDER, true);
+        hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]);
+
+        const reader = new BrowserMultiFormatReader(
+          hints as unknown as ConstructorParameters<typeof BrowserMultiFormatReader>[0],
+          { delayBetweenScanAttempts: 130, delayBetweenScanSuccess: 180 }
+        );
+
+        setScannerStatus("Наведите камеру на штрихкод ISBN");
+
+        controls = await reader.decodeFromStream(stream, video, (result) => {
+          if (!active || accepted || !result) return;
+
+          const outcome = consensus.push(result.getText());
+          if (!outcome) return;
+
+          if (outcome.accepted) {
+            accepted = true;
+            haptic("success");
+            setScannerStatus(`ISBN ${outcome.code} подтверждён`);
+            setRawQuery(outcome.code);
+            setDebouncedQuery(outcome.code);
+            setScannerOpen(false);
+          } else {
+            setScannerStatus(
+              `Считываю ISBN ${outcome.code}… подтверждение ${outcome.streak}/${outcome.required}`
+            );
+          }
+        });
+      } catch (err) {
+        if (!active) return;
+        const name = (err as { name?: string } | null)?.name;
+        if (name === "NotAllowedError" || name === "SecurityError") {
+          setScannerError(
+            "Доступ к камере запрещён. Разрешите использование камеры для Telegram и попробуйте снова."
+          );
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          setScannerError("Камера не найдена на этом устройстве.");
+        } else {
+          setScannerError("Не удалось запустить сканер. Введите ISBN вручную в строку поиска.");
+        }
+        setScannerStatus("");
       }
     }
 
-    startCamera();
+    void startScanner();
 
     return () => {
       active = false;
-      if (rafId) cancelAnimationFrame(rafId);
+      try {
+        controls?.stop();
+      } catch {
+        // ignore scanner cleanup errors
+      }
       if (stream) stream.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      if (videoRef.current) {
+        try {
+          videoRef.current.srcObject = null;
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [scannerOpen, haptic]);
 
@@ -198,6 +280,26 @@ export function SearchScriptorium({
     setTab("manual");
     haptic("selection");
     setTimeout(() => manualTitleRef.current?.focus(), 150);
+  };
+
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as unknown as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+      haptic("selection");
+    } catch {
+      setTorchAvailable(false);
+    }
+  };
+
+  const closeScannerAndFocusInput = () => {
+    setScannerOpen(false);
+    setTimeout(() => searchInputRef.current?.focus(), 120);
   };
 
   const isAlreadyInArchive = (candidate: ExternalBookCandidate): boolean => {
@@ -337,6 +439,7 @@ export function SearchScriptorium({
                   strokeWidth={1.5}
                 />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   inputMode="search"
                   enterKeyHint="search"
@@ -470,26 +573,80 @@ export function SearchScriptorium({
 
             {/* Camera ISBN Scanner Viewport */}
             {scannerOpen && (
-              <div className="border border-bronze/60 bg-sunken p-3 space-y-2">
-                <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-inscription text-bronze">
-                  <span>Оптическое считывание штрихкода EAN-13 / ISBN</span>
-                  <button
-                    type="button"
-                    onClick={() => setScannerOpen(false)}
-                    className="text-ink-muted hover:text-ink"
-                  >
-                    Закрыть камеру
-                  </button>
+              <div className="border border-bronze/60 bg-sunken p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-rubric text-bronze">
+                  <span>Сканер штрихкода ISBN-13</span>
+                  <div className="flex items-center gap-2">
+                    {torchAvailable && !scannerError && (
+                      <button
+                        type="button"
+                        onClick={() => void toggleTorch()}
+                        className={cn(
+                          "inline-flex items-center gap-1 border px-2 py-1 text-[10px] uppercase tracking-rubric transition-colors",
+                          torchOn
+                            ? "border-bronze bg-bronze-dim text-bronze-bright"
+                            : "border-iron bg-surface text-ink-muted hover:text-ink"
+                        )}
+                      >
+                        {torchOn ? (
+                          <FlashlightOff className="h-3 w-3" />
+                        ) : (
+                          <Flashlight className="h-3 w-3" />
+                        )}
+                        <span>{torchOn ? "Выключить свет" : "Подсветка"}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setScannerOpen(false)}
+                      className="text-ink-muted hover:text-ink"
+                    >
+                      Закрыть
+                    </button>
+                  </div>
                 </div>
+
                 {scannerError ? (
-                  <p className="text-xs text-carmine-ink">{scannerError}</p>
+                  <div className="space-y-3 py-3 text-center">
+                    <p className="mx-auto max-w-md text-xs leading-relaxed text-carmine-ink">
+                      {scannerError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={closeScannerAndFocusInput}
+                      className="border border-iron bg-surface px-3 py-1.5 font-mono text-[11px] uppercase tracking-rubric text-ink-muted hover:border-bronze hover:text-ink"
+                    >
+                      Ввести ISBN вручную
+                    </button>
+                  </div>
                 ) : (
-                  <video
-                    ref={videoRef}
-                    muted
-                    playsInline
-                    className="h-44 w-full border border-iron bg-black object-cover"
-                  />
+                  <>
+                    <div className="relative mx-auto h-52 w-full max-w-md overflow-hidden border border-iron bg-black">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        muted
+                        playsInline
+                        className="h-full w-full object-cover"
+                      />
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="relative h-24 w-[84%] max-w-[320px] border border-bronze/60 bg-black/5">
+                          <span className="absolute -left-px -top-px h-4 w-4 border-l-2 border-t-2 border-bronze-bright" />
+                          <span className="absolute -right-px -top-px h-4 w-4 border-r-2 border-t-2 border-bronze-bright" />
+                          <span className="absolute -bottom-px -left-px h-4 w-4 border-b-2 border-l-2 border-bronze-bright" />
+                          <span className="absolute -bottom-px -right-px h-4 w-4 border-b-2 border-r-2 border-bronze-bright" />
+                          <span className="absolute left-1 right-1 top-1/2 h-px bg-carmine/80" />
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-center font-mono text-[11px] text-ink-muted">
+                      {scannerStatus || "Держите штрихкод в рамке 1–2 секунды"}
+                    </p>
+                    <p className="text-center font-mono text-[10px] leading-relaxed text-ink-faint">
+                      Номер проверяется по контрольной цифре и принимается только после трёх
+                      одинаковых считываний подряд
+                    </p>
+                  </>
                 )}
               </div>
             )}
@@ -586,16 +743,27 @@ export function SearchScriptorium({
                       className="flex gap-3 border border-iron bg-elevated/40 p-2.5 sm:p-3.5"
                     >
                       <div className="h-24 w-16 shrink-0 overflow-hidden border border-iron bg-sunken sm:h-28 sm:w-20">
-                        {item.coverUrl ? (
+                        {item.coverUrl && !failedCovers.has(item.fingerprint) ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
                             src={item.coverUrl}
                             alt={item.title}
                             className="h-full w-full object-cover"
                             loading="lazy"
+                            onError={() =>
+                              setFailedCovers((prev) => {
+                                const next = new Set(prev);
+                                next.add(item.fingerprint);
+                                return next;
+                              })
+                            }
                           />
                         ) : (
-                          <FolioMonogramCover title={item.title} author={item.authors[0]} />
+                          <FolioMonogramCover
+                            compact
+                            title={item.title}
+                            author={item.authors[0]}
+                          />
                         )}
                       </div>
 
