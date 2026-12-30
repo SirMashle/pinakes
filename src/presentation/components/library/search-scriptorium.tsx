@@ -210,8 +210,41 @@ export function SearchScriptorium({
             audio: false,
             video: {
               facingMode: { ideal: "environment" },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
+              width: { exact: 1920 },
+              height: { exact: 1080 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1080 },
+              height: { exact: 1920 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1280 },
+              height: { exact: 720 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 720 },
+              height: { exact: 1280 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 },
             },
           },
           { audio: false, video: { facingMode: "environment" } },
@@ -234,6 +267,26 @@ export function SearchScriptorium({
         streamRef.current = stream;
         const videoTrack = stream.getVideoTracks()[0];
         if (videoTrack) {
+          // Some Android WebViews ignore ideal resolution; force a sharper stream if we got a low-res one
+          try {
+            const settings = videoTrack.getSettings();
+            const currentW = settings.width ?? 0;
+            const currentH = settings.height ?? 0;
+            if (currentW > 0 && Math.max(currentW, currentH) < 1280) {
+              const caps = (videoTrack.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
+                width?: { max?: number };
+                height?: { max?: number };
+              };
+              const targetW = Math.min(caps.width?.max ?? 1920, 1920);
+              const targetH = Math.min(caps.height?.max ?? 1080, 1080);
+              await videoTrack.applyConstraints({
+                width: { ideal: targetW },
+                height: { ideal: targetH },
+              });
+            }
+          } catch {
+            // keep the stream we have
+          }
           try {
             const caps = (videoTrack.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
               torch?: boolean;
@@ -685,7 +738,7 @@ export function SearchScriptorium({
                   </div>
                 ) : (
                   <>
-                    <div className="relative mx-auto h-52 w-full max-w-md overflow-hidden border border-iron bg-black">
+                    <div className="relative mx-auto aspect-[4/3] w-full max-w-md overflow-hidden border border-iron bg-black">
                       <video
                         ref={videoRef}
                         autoPlay
@@ -694,7 +747,7 @@ export function SearchScriptorium({
                         className="h-full w-full object-cover"
                       />
                       <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="relative h-[38%] w-[84%] max-w-[340px] border border-bronze/60 bg-black/5">
+                        <div className="relative h-[34%] w-[86%] max-w-[330px] border border-bronze/60 bg-black/5">
                           <span className="absolute -left-px -top-px h-4 w-4 border-l-2 border-t-2 border-bronze-bright" />
                           <span className="absolute -right-px -top-px h-4 w-4 border-r-2 border-t-2 border-bronze-bright" />
                           <span className="absolute -bottom-px -left-px h-4 w-4 border-b-2 border-l-2 border-bronze-bright" />
