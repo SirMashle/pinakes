@@ -88,6 +88,8 @@ export function SearchScriptorium({
   const [addingKey, setAddingKey] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
+  const [scannerCandidate, setScannerCandidate] = useState<string | null>(null);
+  const [scanSession, setScanSession] = useState(0);
   const [scannerStatus, setScannerStatus] = useState("");
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
@@ -142,8 +144,9 @@ export function SearchScriptorium({
     resultsScrollRef.current?.scrollTo({ top: 0 });
   }, [debouncedQuery, tab]);
 
-  // ISBN-13 barcode scanner: ZXing on a cropped, grayscale central band for speed
-  // and accuracy; checksum validation + 3 identical reads before accepting.
+  // ISBN-13 scanner: ZXing on cropped grayscale regions (central band + square, with
+  // explicit rotations for portrait/sideways camera frames), optional native
+  // BarcodeDetector assist, checksum validation and 3-read consensus.
   useEffect(() => {
     if (!scannerOpen) return;
 
@@ -152,14 +155,36 @@ export function SearchScriptorium({
     let timer: number | null = null;
     let processing = false;
     let accepted = false;
+    let tick = 0;
+    let nativePending = false;
+    let nativeDetector: { detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>> } | null = null;
+
     const consensus = new ScanConsensus(SCAN_CONFIRMATIONS_REQUIRED);
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const workCanvas = document.createElement("canvas");
+    const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
 
     setScannerError(null);
     setScannerStatus("Запуск камеры…");
     setTorchAvailable(false);
     setTorchOn(false);
+
+    const handleRawCode = (raw: string) => {
+      if (!active || accepted) return;
+      const outcome = consensus.push(raw);
+      if (!outcome) return;
+
+      if (outcome.accepted) {
+        accepted = true;
+        haptic("success");
+        setScannerStatus("");
+        setScannerCandidate(outcome.code);
+        if (stream) stream.getTracks().forEach((t) => t.stop());
+      } else {
+        setScannerStatus(`Подтверждение ${outcome.streak}/${outcome.required}`);
+      }
+    };
 
     async function startScanner() {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -179,6 +204,21 @@ export function SearchScriptorium({
         } = await import("@zxing/library");
         if (!active) return;
 
+        const NativeDetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts: { formats: string[] }) => {
+              detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+            };
+          }
+        ).BarcodeDetector;
+        if (NativeDetectorCtor) {
+          try {
+            nativeDetector = new NativeDetectorCtor({ formats: ["ean_13"] });
+          } catch {
+            nativeDetector = null;
+          }
+        }
+
         const constraintAttempts: MediaStreamConstraints[] = [
           {
             audio: false,
@@ -186,7 +226,6 @@ export function SearchScriptorium({
               facingMode: { ideal: "environment" },
               width: { ideal: 1920 },
               height: { ideal: 1080 },
-              aspectRatio: { ideal: 16 / 9 },
             },
           },
           {
@@ -239,7 +278,7 @@ export function SearchScriptorium({
         }
 
         const video = videoRef.current;
-        if (!video || !ctx) return;
+        if (!video || !ctx || !workCtx) return;
         video.srcObject = stream;
         try {
           await video.play();
@@ -248,12 +287,95 @@ export function SearchScriptorium({
         }
 
         const hints = new Map<number, boolean | number[]>();
-        hints.set(DecodeHintType.TRY_HARDER, true);
         hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]);
         const reader = new MultiFormatReader();
         reader.setHints(hints as unknown as Map<ZxingDecodeHintType, unknown>);
 
         setScannerStatus("Наведите штрихкод в рамку");
+
+        const drawScaled = (
+          targetCtx: CanvasRenderingContext2D,
+          targetCanvas: HTMLCanvasElement,
+          sx: number,
+          sy: number,
+          sw: number,
+          sh: number,
+          targetWidth: number
+        ) => {
+          const scale = Math.min(Math.max(targetWidth / sw, 0.4), 2);
+          const outW = Math.max(1, Math.round(sw * scale));
+          const outH = Math.max(1, Math.round(sh * scale));
+          if (targetCanvas.width !== outW || targetCanvas.height !== outH) {
+            targetCanvas.width = outW;
+            targetCanvas.height = outH;
+          }
+          targetCtx.imageSmoothingEnabled = true;
+          targetCtx.imageSmoothingQuality = "high";
+          targetCtx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+          return { outW, outH };
+        };
+
+        const decodeTarget = (
+          targetCtx: CanvasRenderingContext2D,
+          targetCanvas: HTMLCanvasElement
+        ): string | null => {
+          const w = targetCanvas.width;
+          const h = targetCanvas.height;
+          if (w < 32 || h < 24) return null;
+
+          const pixels = targetCtx.getImageData(0, 0, w, h).data;
+          const size = w * h;
+          const luminance = new Uint8ClampedArray(size);
+          for (let i = 0, p = 0; i < size; i++, p += 4) {
+            const r = pixels[p] ?? 0;
+            const g = pixels[p + 1] ?? 0;
+            const b = pixels[p + 2] ?? 0;
+            luminance[i] = (r * 77 + g * 150 + b * 29) >> 8;
+          }
+
+          const source = new RGBLuminanceSource(luminance, w, h);
+          const bitmap = new BinaryBitmap(new HybridBinarizer(source));
+          try {
+            const result = reader.decodeWithState(bitmap);
+            return result ? result.getText() : null;
+          } catch {
+            reader.reset();
+            return null;
+          }
+        };
+
+        const tryStrategy = (strategy: number): string | null => {
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          if (!vw || !vh) return null;
+
+          if (strategy === 0) {
+            // Horizontal band matching the guide frame
+            const sw = Math.round(vw * 0.9);
+            const sh = Math.round(vh * 0.44);
+            drawScaled(ctx, canvas, Math.round((vw - sw) / 2), Math.round((vh - sh) / 2), sw, sh, 1000);
+            return decodeTarget(ctx, canvas);
+          }
+
+          // Square crop around the centre + optional 90° rotation for sideways frames
+          const side = Math.round(Math.min(vw, vh) * 0.92);
+          const sx = Math.round((vw - side) / 2);
+          const sy = Math.round((vh - side) / 2);
+          const { outW, outH } = drawScaled(workCtx, workCanvas, sx, sy, side, side, 1000);
+
+          if (strategy === 1) {
+            return decodeTarget(workCtx, workCanvas);
+          }
+
+          canvas.width = outH;
+          canvas.height = outW;
+          ctx.save();
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate(strategy === 2 ? Math.PI / 2 : -Math.PI / 2);
+          ctx.drawImage(workCanvas, -outW / 2, -outH / 2);
+          ctx.restore();
+          return decodeTarget(ctx, canvas);
+        };
 
         const scanTick = () => {
           if (!active || accepted) return;
@@ -270,61 +392,39 @@ export function SearchScriptorium({
 
           processing = true;
           try {
-            const vw = video.videoWidth;
-            const vh = video.videoHeight;
-            // Central horizontal band matching the on-screen guide frame
-            const cropW = Math.round(vw * 0.9);
-            const cropH = Math.round(vh * 0.44);
-            const sx = Math.round((vw - cropW) / 2);
-            const sy = Math.round((vh - cropH) / 2);
-            const scale = Math.min(Math.max(1000 / cropW, 1), 1.6);
-            const outW = Math.round(cropW * scale);
-            const outH = Math.round(cropH * scale);
+            tick += 1;
 
-            if (canvas.width !== outW || canvas.height !== outH) {
-              canvas.width = outW;
-              canvas.height = outH;
+            // Cycle through 4 strategies, trying 2 per frame
+            const start = tick % 4;
+            let text: string | null = null;
+            for (let offset = 0; offset < 2 && !text; offset++) {
+              text = tryStrategy((start + offset) % 4);
             }
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = "high";
-            ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, outW, outH);
-
-            const pixels = ctx.getImageData(0, 0, outW, outH).data;
-            const size = outW * outH;
-            const luminance = new Uint8ClampedArray(size);
-            for (let i = 0, p = 0; i < size; i++, p += 4) {
-              const r = pixels[p] ?? 0;
-              const g = pixels[p + 1] ?? 0;
-              const b = pixels[p + 2] ?? 0;
-              luminance[i] = (r * 77 + g * 150 + b * 29) >> 8;
+            if (text) {
+              handleRawCode(text);
             }
 
-            const source = new RGBLuminanceSource(luminance, outW, outH);
-            const bitmap = new BinaryBitmap(new HybridBinarizer(source));
-
-            try {
-              const result = reader.decodeWithState(bitmap);
-              const outcome = result ? consensus.push(result.getText()) : null;
-              if (outcome) {
-                if (outcome.accepted) {
-                  accepted = true;
-                  haptic("success");
-                  setRawQuery(outcome.code);
-                  setDebouncedQuery(outcome.code);
-                  setScannerOpen(false);
-                  return;
-                }
-                setScannerStatus(`Подтверждение ${outcome.streak}/${outcome.required}`);
-              }
-            } catch {
-              reader.reset();
+            // Native BarcodeDetector assist (fast hardware path on Android Chrome)
+            if (nativeDetector && !nativePending && !accepted && tick % 2 === 0) {
+              nativePending = true;
+              nativeDetector
+                .detect(video)
+                .then((codes) => {
+                  for (const code of codes) {
+                    if (code.rawValue) handleRawCode(code.rawValue);
+                  }
+                })
+                .catch(() => undefined)
+                .finally(() => {
+                  nativePending = false;
+                });
             }
           } catch {
             reader.reset();
           } finally {
             processing = false;
             if (active && !accepted) {
-              timer = window.setTimeout(scanTick, 70);
+              timer = window.setTimeout(scanTick, 60);
             }
           }
         };
@@ -359,7 +459,7 @@ export function SearchScriptorium({
         }
       }
     };
-  }, [scannerOpen, haptic]);
+  }, [scannerOpen, haptic, scanSession]);
 
   const searchResult = useExternalBookSearch(debouncedQuery);
 
@@ -396,7 +496,39 @@ export function SearchScriptorium({
 
   const closeScannerAndFocusInput = () => {
     setScannerOpen(false);
+    setScannerCandidate(null);
     setTimeout(() => searchInputRef.current?.focus(), 120);
+  };
+
+  const closeScanner = () => {
+    setScannerOpen(false);
+    setScannerCandidate(null);
+  };
+
+  const openScanner = () => {
+    setScannerCandidate(null);
+    setScannerError(null);
+    setScannerStatus("Запуск камеры…");
+    setScanSession((value) => value + 1);
+    setScannerOpen(true);
+    haptic("selection");
+  };
+
+  const confirmScannedIsbn = () => {
+    if (!scannerCandidate) return;
+    haptic("success");
+    setRawQuery(scannerCandidate);
+    setDebouncedQuery(scannerCandidate);
+    setScannerOpen(false);
+    setScannerCandidate(null);
+  };
+
+  const continueScanning = () => {
+    setScannerCandidate(null);
+    setScannerError(null);
+    setScannerStatus("Запуск камеры…");
+    setScanSession((value) => value + 1);
+    haptic("selection");
   };
 
   const isAlreadyInArchive = (candidate: ExternalBookCandidate): boolean => {
@@ -563,7 +695,13 @@ export function SearchScriptorium({
 
               <button
                 type="button"
-                onClick={() => setScannerOpen((prev) => !prev)}
+                onClick={() => {
+                  if (scannerOpen) {
+                    closeScanner();
+                  } else {
+                    openScanner();
+                  }
+                }}
                 className={cn(
                   "inline-flex h-11 shrink-0 touch-manipulation items-center gap-2 border px-3 font-mono text-xs uppercase tracking-rubric transition-colors sm:h-10",
                   scannerOpen
@@ -639,7 +777,7 @@ export function SearchScriptorium({
                     )}
                     <button
                       type="button"
-                      onClick={() => setScannerOpen(false)}
+                      onClick={closeScanner}
                       className="text-ink-muted hover:text-ink"
                     >
                       Закрыть
@@ -647,7 +785,32 @@ export function SearchScriptorium({
                   </div>
                 </div>
 
-                {scannerError ? (
+                {scannerCandidate ? (
+                  <div className="space-y-3 border border-bronze/50 bg-bronze-dim/30 p-4 text-center">
+                    <p className="font-mono text-[10px] uppercase tracking-rubric text-bronze">
+                      Распознан ISBN
+                    </p>
+                    <p className="font-lapidary text-xl tracking-[0.12em] text-ink">
+                      {formatIsbnDisplay(scannerCandidate, null) ?? scannerCandidate}
+                    </p>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={confirmScannedIsbn}
+                        className="border border-bronze bg-bronze-dim px-4 py-2 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
+                      >
+                        Искать
+                      </button>
+                      <button
+                        type="button"
+                        onClick={continueScanning}
+                        className="border border-iron bg-surface px-4 py-2 font-mono text-xs uppercase tracking-rubric text-ink-muted transition-colors hover:text-ink"
+                      >
+                        Ещё
+                      </button>
+                    </div>
+                  </div>
+                ) : scannerError ? (
                   <div className="space-y-3 py-3 text-center">
                     <p className="mx-auto max-w-md text-xs leading-relaxed text-carmine-ink">
                       {scannerError}
