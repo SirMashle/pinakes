@@ -12,6 +12,9 @@ const nextConfig = {
       { protocol: "https", hostname: "fantlab.ru" },
       { protocol: "https", hostname: "archive.org" },
       { protocol: "https", hostname: "**.archive.org" },
+      { protocol: "https", hostname: "ast.ru" },
+      { protocol: "https", hostname: "cdn.ast.ru" },
+      { protocol: "https", hostname: "images.ast.ru" },
     ],
   },
   headers: async () => [

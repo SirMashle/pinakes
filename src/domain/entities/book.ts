@@ -48,6 +48,7 @@ export const READING_STATUS_META: Record<ReadingStatus, ReadingStatusDescriptor>
 
 export const BOOK_SOURCES = [
   "fantlab",
+  "ast",
   "open_library",
   "google_books",
   "apple_books",
@@ -61,6 +62,7 @@ export type BookSource = (typeof BOOK_SOURCES)[number];
 
 export const SOURCE_LABELS: Record<BookSource, string> = {
   fantlab: "FantLab",
+  ast: "Издательство АСТ",
   open_library: "Open Library",
   google_books: "Google Books",
   crossref: "Crossref",

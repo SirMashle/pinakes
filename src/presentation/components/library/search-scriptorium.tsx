@@ -1,7 +1,14 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Loader2, ScanLine, Search, X } from "lucide-react";
+import { Check, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
+import {
+  cleanIsbn,
+  formatIsbnDisplay,
+  isValidIsbn10,
+  isValidIsbn13,
+  normalizeIsbnCandidates,
+} from "@/domain/value-objects/isbn";
 import {
   READING_STATUS_META,
   READING_STATUSES,
@@ -72,6 +79,7 @@ export function SearchScriptorium({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const resultsScrollRef = useRef<HTMLDivElement | null>(null);
+  const manualTitleRef = useRef<HTMLInputElement | null>(null);
   const [canAutoFocus, setCanAutoFocus] = useState(false);
 
   const { haptic, bindBackButton } = useArchiveEnvironment();
@@ -175,6 +183,22 @@ export function SearchScriptorium({
   }, [scannerOpen, haptic]);
 
   const searchResult = useExternalBookSearch(debouncedQuery);
+
+  const cleanedQueryIsbn = cleanIsbn(debouncedQuery);
+  const queryIsValidIsbn =
+    isValidIsbn13(cleanedQueryIsbn) || isValidIsbn10(cleanedQueryIsbn);
+  const queryLooksLikeIsbn = /^[\d\s-]{10,17}$/.test(debouncedQuery.trim());
+  const normalizedQueryIsbn = queryIsValidIsbn
+    ? normalizeIsbnCandidates([cleanedQueryIsbn])
+    : null;
+
+  const startManualIsbnEntry = (rawIsbn: string) => {
+    const pair = normalizeIsbnCandidates([rawIsbn]);
+    setMIsbn(pair.isbn13 ?? pair.isbn10 ?? cleanIsbn(rawIsbn));
+    setTab("manual");
+    haptic("selection");
+    setTimeout(() => manualTitleRef.current?.focus(), 150);
+  };
 
   const isAlreadyInArchive = (candidate: ExternalBookCandidate): boolean => {
     return existingBooks.some((b) => {
@@ -372,6 +396,12 @@ export function SearchScriptorium({
                       </div>
                     </div>
                     <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">ИЗДАТЕЛЬСТВО АСТ</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Официальный каталог АСТ: новинки, серии, обложки и описания
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
                       <div className="text-bronze">GOOGLE BOOKS</div>
                       <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
                         Крупнейший индекс, русскоязычные издания любых издательств
@@ -495,13 +525,49 @@ export function SearchScriptorium({
               {!searchResult.isFetching &&
                 debouncedQuery.length >= 2 &&
                 searchResult.data?.items.length === 0 && (
-                  <div className="border border-iron bg-sunken/50 p-8 text-center space-y-2">
-                    <p className="font-serif text-base text-ink">
-                      В открытых источниках совпадений не обнаружено
-                    </p>
-                    <p className="font-mono text-xs text-ink-muted">
-                      Уточните запрос или оформите редкое издание через вкладку «Ручной скрипторий».
-                    </p>
+                  <div className="arch-frame relative border border-iron bg-sunken/50 p-6 text-center space-y-3">
+                    {queryIsValidIsbn && normalizedQueryIsbn ? (
+                      <>
+                        <p className="font-mono text-[10px] uppercase tracking-inscription text-bronze">
+                          ISBN{" "}
+                          {formatIsbnDisplay(
+                            normalizedQueryIsbn.isbn13,
+                            normalizedQueryIsbn.isbn10
+                          ) ?? cleanedQueryIsbn}
+                        </p>
+                        <p className="font-serif text-base text-ink">
+                          ISBN корректен, но издание пока не найдено в открытых каталогах
+                        </p>
+                        <p className="mx-auto max-w-md font-mono text-[11px] leading-relaxed text-ink-muted">
+                          Возможно, это новинка или редкий тираж, которого ещё нет в FantLab,
+                          Google Books, Open Library, РГБ и других базах. Занесите книгу вручную —
+                          ISBN уже подставлен в формуляр.
+                        </p>
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => startManualIsbnEntry(cleanedQueryIsbn)}
+                            className="inline-flex items-center gap-2 border border-bronze bg-bronze-dim px-4 py-2 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
+                          >
+                            <PenLine className="h-3.5 w-3.5" />
+                            <span>Занести вручную по ISBN</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-serif text-base text-ink">
+                          В открытых источниках совпадений не обнаружено
+                        </p>
+                        <p className="font-mono text-xs text-ink-muted">
+                          {queryLooksLikeIsbn
+                            ? "Проверьте ISBN — контрольная цифра не сходится. "
+                            : ""}
+                          Уточните запрос или оформите редкое издание через вкладку «Ручной
+                          скрипторий».
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -605,12 +671,13 @@ export function SearchScriptorium({
                     Заглавие фолианта *
                   </label>
                   <input
+                    ref={manualTitleRef}
                     type="text"
                     required
                     value={mTitle}
                     onChange={(e) => setMTitle(e.target.value)}
                     placeholder="Например: Поэтика"
-                    className="h-9 w-full border border-iron bg-sunken px-3 text-sm text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none"
+                    className="h-10 w-full border border-iron bg-sunken px-3 text-base text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none sm:h-9 sm:text-sm"
                   />
                 </div>
 

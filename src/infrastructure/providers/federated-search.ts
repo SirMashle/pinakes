@@ -5,6 +5,7 @@ import { externalSearchCache } from "@/infrastructure/db/schema";
 import { logger } from "@/infrastructure/logger/logger";
 import { CircuitOpenError, executeWithResilience } from "./circuit-breaker";
 import { searchAppleBooksCatalog } from "./apple-books";
+import { searchAstPublisher } from "./ast";
 import { searchCrossrefBooks } from "./crossref";
 import { searchFantLab } from "./fantlab";
 import { searchGoogleBooks } from "./google-books";
@@ -17,6 +18,7 @@ const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 const PROVIDER_PRIORITY: readonly BookSource[] = [
   "fantlab",
+  "ast",
   "google_books",
   "apple_books",
   "open_library",
@@ -134,7 +136,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     return { query, cached: false, items: [], diagnostics: [] };
   }
 
-  const cacheKey = `q:v4:${query.toLowerCase()}:l:${limit}`;
+  const cacheKey = `q:v5:${query.toLowerCase()}:l:${limit}`;
   const db = await ensureDbReady();
 
   try {
@@ -169,6 +171,11 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
       provider: "fantlab",
       timeoutMs: 6500,
       run: (signal) => searchFantLab(query, limit, signal),
+    },
+    {
+      provider: "ast",
+      timeoutMs: 6500,
+      run: (signal) => searchAstPublisher(query, limit, signal),
     },
     {
       provider: "google_books",
