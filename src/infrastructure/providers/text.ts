@@ -41,6 +41,10 @@ export function decodeHtmlEntities(input: string): string {
   });
 }
 
+export function containsCyrillic(value: string): boolean {
+  return /[а-яё]/i.test(value);
+}
+
 export function stripHtmlToText(input?: string | null, maxLength = 3000): string | null {
   if (!input) return null;
   const cleaned = decodeHtmlEntities(

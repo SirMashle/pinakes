@@ -15,6 +15,69 @@ import type { ExternalBookCandidate, FederatedSearchResult, ProviderDiagnostic }
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
+const PROVIDER_PRIORITY: readonly BookSource[] = [
+  "fantlab",
+  "google_books",
+  "apple_books",
+  "open_library",
+  "internet_archive",
+  "crossref",
+  "gutendex",
+];
+
+/**
+ * Interleaves results from different providers (round-robin for the first few
+ * positions of each bucket, then the remainder) so one talkative provider can
+ * never bury relevant Russian editions from another source.
+ */
+export function rankFederatedCandidates(
+  candidates: ExternalBookCandidate[],
+  upfrontPerProvider = 4,
+  providerOrder: readonly BookSource[] = PROVIDER_PRIORITY
+): ExternalBookCandidate[] {
+  const buckets = new Map<BookSource, ExternalBookCandidate[]>();
+  const order: BookSource[] = [...providerOrder];
+
+  for (const src of order) {
+    buckets.set(src, []);
+  }
+
+  for (const item of candidates) {
+    const primary = item.matchedSources[0] ?? item.source;
+    let bucket = buckets.get(primary);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(primary, bucket);
+      order.push(primary);
+    }
+    bucket.push(item);
+  }
+
+  const ordered: ExternalBookCandidate[] = [];
+  const used = new Set<ExternalBookCandidate>();
+
+  for (let round = 0; round < upfrontPerProvider; round++) {
+    for (const src of order) {
+      const item = buckets.get(src)?.[round];
+      if (item && !used.has(item)) {
+        ordered.push(item);
+        used.add(item);
+      }
+    }
+  }
+
+  for (const src of order) {
+    for (const item of buckets.get(src) ?? []) {
+      if (!used.has(item)) {
+        ordered.push(item);
+        used.add(item);
+      }
+    }
+  }
+
+  return ordered;
+}
+
 function normalizeKeyText(value: string): string {
   return value
     .toLowerCase()
@@ -71,7 +134,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     return { query, cached: false, items: [], diagnostics: [] };
   }
 
-  const cacheKey = `q:v3:${query.toLowerCase()}:l:${limit}`;
+  const cacheKey = `q:v4:${query.toLowerCase()}:l:${limit}`;
   const db = await ensureDbReady();
 
   try {
@@ -104,7 +167,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
   }> = [
     {
       provider: "fantlab",
-      timeoutMs: 5000,
+      timeoutMs: 6500,
       run: (signal) => searchFantLab(query, limit, signal),
     },
     {
@@ -124,7 +187,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     },
     {
       provider: "internet_archive",
-      timeoutMs: 5500,
+      timeoutMs: 6500,
       run: (signal) => searchInternetArchive(query, Math.min(limit, 8), signal),
     },
     {
@@ -183,7 +246,9 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     }
   }
 
-  const merged = deduplicateAndMergeCandidates(collected).slice(0, limit * 2);
+  const merged = rankFederatedCandidates(
+    deduplicateAndMergeCandidates(collected)
+  ).slice(0, limit * 3);
 
   if (merged.length > 0) {
     try {

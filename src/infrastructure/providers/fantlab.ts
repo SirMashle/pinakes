@@ -1,9 +1,16 @@
 import { normalizeIsbnCandidates } from "@/domain/value-objects/isbn";
-import { decodeHtmlEntities } from "./text";
+import { containsCyrillic, decodeHtmlEntities } from "./text";
 import type { ExternalBookCandidate } from "./types";
 
 const FANTLAB_API = "https://api.fantlab.ru";
 const FANTLAB_IMAGE_BASE = "https://fantlab.ru";
+const TARGET_PUBLISHER = "АСТ";
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "into", "about", "this", "that",
+  "для", "что", "как", "или", "при", "под", "над", "без", "через", "про",
+  "его", "она", "они", "оно", "это", "этот", "эта", "эти", "все", "всё",
+]);
 
 interface FantLabSearchEdition {
   edition_id: number;
@@ -42,13 +49,65 @@ export function cleanFantLabText(input?: string | null): string {
     .trim();
 }
 
-export async function searchFantLab(
+export function isAstPublisher(publisher?: string | null): boolean {
+  const cleaned = cleanFantLabText(publisher);
+  return /(^|[^\p{L}])АСТ([^\p{L}]|$)/iu.test(cleaned);
+}
+
+export function buildFantLabQueries(query: string): {
+  main: string;
+  publisherTarget: string | null;
+} {
+  const trimmed = query.trim();
+  const alreadyTargetsPublisher = new RegExp(
+    `(^|[^\\p{L}])${TARGET_PUBLISHER}([^\\p{L}]|$)`,
+    "iu"
+  ).test(trimmed);
+
+  if (!containsCyrillic(trimmed) || alreadyTargetsPublisher) {
+    return { main: trimmed, publisherTarget: null };
+  }
+  return {
+    main: trimmed,
+    publisherTarget: `${TARGET_PUBLISHER} ${trimmed}`,
+  };
+}
+
+/**
+ * FantLab ranks editions mostly by community popularity, so fresh or mass-market
+ * АСТ editions may sit far below the first page. Check that targeted results really
+ * contain every meaningful query token so we do not add noise (e.g. Платонов vs Платон).
+ */
+export function matchesQueryTokens(
   query: string,
-  limit: number,
+  fields: { name?: string; autors?: string; publisher?: string; series?: string }
+): boolean {
+  const tokens = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((token) => token.length >= 3 && !STOP_WORDS.has(token));
+
+  if (tokens.length === 0) return true;
+
+  const haystack = [fields.name, fields.autors, fields.publisher, fields.series]
+    .map((v) => cleanFantLabText(v).toLowerCase())
+    .join(" ");
+
+  return tokens.every((token) => {
+    const re = new RegExp(
+      `(^|[^\\p{L}\\p{N}])${token}($|[^\\p{L}\\p{N}])`,
+      "u"
+    );
+    return re.test(haystack);
+  });
+}
+
+async function fetchSearchEditions(
+  query: string,
   signal: AbortSignal
-): Promise<ExternalBookCandidate[]> {
+): Promise<FantLabSearchEdition[]> {
   const url = new URL(`${FANTLAB_API}/search-editions`);
-  url.searchParams.set("q", query.trim());
+  url.searchParams.set("q", query);
   url.searchParams.set("page", "1");
   url.searchParams.set("onlymatches", "1");
 
@@ -67,31 +126,73 @@ export async function searchFantLab(
   const raw = (await res.json()) as unknown;
   if (!Array.isArray(raw)) return [];
 
-  const items = (raw as FantLabSearchEdition[])
-    .filter((item) => typeof item?.edition_id === "number" && Boolean(item.name))
-    .slice(0, Math.min(Math.max(limit, 1), 6));
+  return (raw as FantLabSearchEdition[]).filter(
+    (item) => typeof item?.edition_id === "number" && Boolean(item.name)
+  );
+}
+
+async function fetchEditionDetail(
+  editionId: number,
+  signal: AbortSignal
+): Promise<FantLabEditionDetail | null> {
+  try {
+    const res = await fetch(`${FANTLAB_API}/edition/${editionId}`, {
+      signal,
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "PinakesArchive/1.0 (Bibliographic Catalog)",
+      },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as FantLabEditionDetail;
+  } catch {
+    return null;
+  }
+}
+
+export async function searchFantLab(
+  query: string,
+  limit: number,
+  signal: AbortSignal
+): Promise<ExternalBookCandidate[]> {
+  const plan = buildFantLabQueries(query);
+
+  const [mainRaw, targetRaw] = await Promise.all([
+    fetchSearchEditions(plan.main, signal),
+    plan.publisherTarget
+      ? fetchSearchEditions(plan.publisherTarget, signal).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const mainPool = mainRaw;
+  const targetPool = targetRaw.filter(
+    (item) =>
+      isAstPublisher(item.publisher) && matchesQueryTokens(plan.main, item)
+  );
+
+  const mainLimit = Math.min(Math.max(limit, 1), 10);
+  const mainPicked = mainPool.slice(0, mainLimit);
+  const mainIds = new Set(mainPicked.map((item) => item.edition_id));
+
+  const targetPicked = targetPool
+    .filter((item) => !mainIds.has(item.edition_id))
+    .slice(0, 4);
+
+  // Put АСТ-targeted editions near the top, while still keeping the two most
+  // relevant main-search matches ahead of them.
+  const selected: FantLabSearchEdition[] = [
+    ...mainPicked.slice(0, 2),
+    ...targetPicked,
+    ...mainPicked.slice(2),
+  ];
 
   const details = await Promise.all(
-    items.map(async (item) => {
-      try {
-        const detailRes = await fetch(`${FANTLAB_API}/edition/${item.edition_id}`, {
-          signal,
-          headers: {
-            Accept: "application/json",
-            "User-Agent": "PinakesArchive/1.0 (Bibliographic Catalog)",
-          },
-        });
-        if (!detailRes.ok) return null;
-        return (await detailRes.json()) as FantLabEditionDetail;
-      } catch {
-        return null;
-      }
-    })
+    selected.map((item) => fetchEditionDetail(item.edition_id, signal))
   );
 
   const results: ExternalBookCandidate[] = [];
 
-  items.forEach((item, index) => {
+  selected.forEach((item, index) => {
     const detail = details[index] ?? null;
     const title = cleanFantLabText(item.name) || cleanFantLabText(detail?.edition_name);
     if (!title) return;

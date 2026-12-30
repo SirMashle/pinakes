@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { cleanFantLabText } from "@/infrastructure/providers/fantlab";
+import {
+  buildFantLabQueries,
+  cleanFantLabText,
+  isAstPublisher,
+  matchesQueryTokens,
+} from "@/infrastructure/providers/fantlab";
 import { decodeHtmlEntities, stripHtmlToText } from "@/infrastructure/providers/text";
 
 describe("FantLab bibliographic markup cleaner", () => {
@@ -29,5 +34,46 @@ describe("HTML entity and markup cleaning for external descriptions", () => {
     expect(stripHtmlToText("<p>Первый<br/>второй &amp; третий</p>")).toBe(
       "Первый второй & третий"
     );
+  });
+});
+
+describe("FantLab АСТ publisher targeting", () => {
+  it("adds a targeted АСТ query for Cyrillic searches without an explicit publisher", () => {
+    expect(buildFantLabQueries("Ромео и Джульетта")).toEqual({
+      main: "Ромео и Джульетта",
+      publisherTarget: "АСТ Ромео и Джульетта",
+    });
+    expect(buildFantLabQueries("АСТ Шекспир").publisherTarget).toBeNull();
+    expect(buildFantLabQueries("Plato Republic").publisherTarget).toBeNull();
+  });
+
+  it("detects АСТ as a standalone publisher word, not Астрель", () => {
+    expect(isAstPublisher("[pub=33]АСТ[/pub], Астрель")).toBe(true);
+    expect(isAstPublisher("АСТ: Neoclassic")).toBe(true);
+    expect(isAstPublisher("Астрель")).toBe(false);
+  });
+
+  it("requires every meaningful query token as a whole word", () => {
+    expect(
+      matchesQueryTokens("Платон Государство", {
+        name: "Государство",
+        autors: "[autor=186]Платон[/autor]",
+        publisher: "АСТ",
+      })
+    ).toBe(true);
+    expect(
+      matchesQueryTokens("Платон", {
+        name: "Котлован",
+        autors: "Андрей Платонов",
+        publisher: "АСТ",
+      })
+    ).toBe(false);
+    expect(
+      matchesQueryTokens("Ромео и Джульетта", {
+        name: "Ромео и Джульетта",
+        autors: "Уильям Шекспир",
+        publisher: "АСТ",
+      })
+    ).toBe(true);
   });
 });
