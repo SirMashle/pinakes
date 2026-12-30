@@ -2,6 +2,13 @@
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  output: "standalone",
+  outputFileTracingIncludes: {
+    "*": [
+      "./node_modules/@libsql/**/*",
+      "./node_modules/libsql/**/*",
+    ],
+  },
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "books.google.com" },

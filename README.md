@@ -102,9 +102,10 @@ Caddy автоматически выпускает и продлевает HTTP
    ```bash
    docker compose up -d --build
    ```
+   > Не запускайте `docker builder prune -af` после каждой сборки — он удаляет кэш слоёв, и следующая сборка снова занимает 7–8 минут. При нехватке места используйте `docker builder prune --filter until=72h` или `docker builder prune --keep-storage=2GB`.
 6. Привяжите бота к Mini App (выполнить один раз там же, где лежит `.env`):
    ```bash
-   npm run telegram:setup
+   docker compose exec app npm run telegram:setup
    ```
 7. Откройте бота в Telegram и нажмите кнопку «Открыть PINAKES».
 
