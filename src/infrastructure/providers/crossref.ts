@@ -1,4 +1,9 @@
-import { normalizeIsbnCandidates } from "@/domain/value-objects/isbn";
+import {
+  cleanIsbn,
+  isValidIsbn10,
+  isValidIsbn13,
+  normalizeIsbnCandidates,
+} from "@/domain/value-objects/isbn";
 import type { ExternalBookCandidate } from "./types";
 
 interface CrossrefAuthor {
@@ -26,6 +31,13 @@ export async function searchCrossrefBooks(
   limit: number,
   signal: AbortSignal
 ): Promise<ExternalBookCandidate[]> {
+  // Crossref bibliographic search treats ISBNs as loose tokens and returns noise;
+  // ISBN lookups are handled by dedicated sources (РГБ, Google Books, Open Library, etc.).
+  const cleanedIsbn = cleanIsbn(query);
+  if (isValidIsbn13(cleanedIsbn) || isValidIsbn10(cleanedIsbn)) {
+    return [];
+  }
+
   const url = new URL("https://api.crossref.org/works");
   url.searchParams.set("query.bibliographic", query.trim());
   url.searchParams.set("filter", "type:book,type:monograph");

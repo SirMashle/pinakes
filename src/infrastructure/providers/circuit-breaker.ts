@@ -94,6 +94,7 @@ export function getProvidersHealthSnapshot(): Record<string, BreakerRecord> {
   for (const name of [
     "fantlab",
     "ast",
+    "rsl",
     "open_library",
     "google_books",
     "apple_books",

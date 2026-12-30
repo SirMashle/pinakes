@@ -426,6 +426,12 @@ export function SearchScriptorium({
                       </div>
                     </div>
                     <div className="border border-iron bg-surface p-2">
+                      <div className="text-bronze">РГБ</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
+                        Каталог Российской государственной библиотеки: поиск по ISBN, выходные данные
+                      </div>
+                    </div>
+                    <div className="border border-iron bg-surface p-2">
                       <div className="text-bronze">CROSSREF</div>
                       <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
                         Академические монографии, научные труды и издательства

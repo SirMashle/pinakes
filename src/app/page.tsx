@@ -314,7 +314,8 @@ export default function PinakesHomePage() {
               <p className="text-xs leading-relaxed text-ink-muted">
                 Обратитесь к федеративному поиску по открытым библиографическим базам (FantLab,
                 официальный каталог АСТ, Google Books, Books Catalog, Open Library, Internet
-                Archive, Crossref, Gutenberg) или занесите редкое издание вручную через скрипторий.
+                Archive, РГБ, Crossref, Gutenberg) или занесите редкое издание вручную через
+                скрипторий.
               </p>
               <div className="pt-2">
                 <button
@@ -360,7 +361,7 @@ export default function PinakesHomePage() {
           <GothicDivider />
           <div className="flex flex-col items-center justify-between gap-2 text-center font-mono text-[10px] uppercase tracking-inscription text-ink-faint sm:flex-row">
             <span>PINAKES · ΠΙΝΑΚΕΣ · БИБЛИОГРАФИЧЕСКИЙ СВОД</span>
-            <span>FANTLAB · АСТ · GOOGLE BOOKS · OPEN LIBRARY · INTERNET ARCHIVE · CROSSREF</span>
+            <span>FANTLAB · АСТ · GOOGLE BOOKS · OPEN LIBRARY · INTERNET ARCHIVE · РГБ · CROSSREF</span>
           </div>
         </div>
       </footer>

@@ -11,6 +11,7 @@ import { searchFantLab } from "./fantlab";
 import { searchGoogleBooks } from "./google-books";
 import { searchInternetArchive } from "./internet-archive";
 import { searchOpenLibrary } from "./open-library";
+import { searchRslByIsbn } from "./rsl";
 import { searchGutendex } from "./gutendex";
 import type { ExternalBookCandidate, FederatedSearchResult, ProviderDiagnostic } from "./types";
 
@@ -22,6 +23,7 @@ const PROVIDER_PRIORITY: readonly BookSource[] = [
   "google_books",
   "apple_books",
   "open_library",
+  "rsl",
   "internet_archive",
   "crossref",
   "gutendex",
@@ -136,7 +138,7 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
     return { query, cached: false, items: [], diagnostics: [] };
   }
 
-  const cacheKey = `q:v5:${query.toLowerCase()}:l:${limit}`;
+  const cacheKey = `q:v6:${query.toLowerCase()}:l:${limit}`;
   const db = await ensureDbReady();
 
   try {
@@ -176,6 +178,11 @@ export async function federatedBookSearch(rawQuery: string, limit = 14): Promise
       provider: "ast",
       timeoutMs: 6500,
       run: (signal) => searchAstPublisher(query, limit, signal),
+    },
+    {
+      provider: "rsl",
+      timeoutMs: 9000,
+      run: (signal) => searchRslByIsbn(query, limit, signal),
     },
     {
       provider: "google_books",
