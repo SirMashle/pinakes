@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Flashlight, FlashlightOff, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
-import type { DecodeHintType as ZxingDecodeHintType } from "@zxing/library";
 import {
   cleanIsbn,
   formatIsbnDisplay,
@@ -144,26 +143,16 @@ export function SearchScriptorium({
     resultsScrollRef.current?.scrollTo({ top: 0 });
   }, [debouncedQuery, tab]);
 
-  // ISBN-13 scanner: ZXing on cropped grayscale regions (central band + square, with
-  // explicit rotations for portrait/sideways camera frames), optional native
-  // BarcodeDetector assist, checksum validation and 3-read consensus.
+  // ISBN-13 scanner: native BarcodeDetector (EAN-13) + checksum + 3-read consensus.
   useEffect(() => {
     if (!scannerOpen) return;
 
     let active = true;
     let stream: MediaStream | null = null;
-    let timer: number | null = null;
-    let processing = false;
+    let rafId: number | null = null;
+    let detecting = false;
     let accepted = false;
-    let tick = 0;
-    let nativePending = false;
-    let nativeDetector: { detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>> } | null = null;
-
     const consensus = new ScanConsensus(SCAN_CONFIRMATIONS_REQUIRED);
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    const workCanvas = document.createElement("canvas");
-    const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
 
     setScannerError(null);
     setScannerStatus("Запуск камеры…");
@@ -187,47 +176,36 @@ export function SearchScriptorium({
     };
 
     async function startScanner() {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setScannerError("Камера недоступна в этом браузере.");
+      const BarcodeDetectorCtor = (
+        window as unknown as {
+          BarcodeDetector?: (new (opts: { formats: string[] }) => {
+            detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+          }) & {
+            getSupportedFormats?: () => Promise<string[]>;
+          };
+        }
+      ).BarcodeDetector;
+
+      if (!BarcodeDetectorCtor || !navigator.mediaDevices?.getUserMedia) {
+        setScannerError("Сканер недоступен в этом браузере. Введите ISBN вручную.");
         setScannerStatus("");
         return;
       }
 
       try {
-        const {
-          BarcodeFormat,
-          BinaryBitmap,
-          DecodeHintType,
-          HybridBinarizer,
-          MultiFormatReader,
-          RGBLuminanceSource,
-        } = await import("@zxing/library");
+        try {
+          const supported = await BarcodeDetectorCtor.getSupportedFormats?.();
+          if (supported && !supported.includes("ean_13")) {
+            setScannerError("Формат EAN-13 не поддерживается. Введите ISBN вручную.");
+            setScannerStatus("");
+            return;
+          }
+        } catch {
+          // getSupportedFormats is optional
+        }
         if (!active) return;
 
-        const NativeDetectorCtor = (
-          window as unknown as {
-            BarcodeDetector?: new (opts: { formats: string[] }) => {
-              detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
-            };
-          }
-        ).BarcodeDetector;
-        if (NativeDetectorCtor) {
-          try {
-            nativeDetector = new NativeDetectorCtor({ formats: ["ean_13"] });
-          } catch {
-            nativeDetector = null;
-          }
-        }
-
-        const constraintAttempts: MediaStreamConstraints[] = [
-          {
-            audio: false,
-            video: {
-              facingMode: { ideal: "environment" },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-            },
-          },
+        const attempts: MediaStreamConstraints[] = [
           {
             audio: false,
             video: {
@@ -236,11 +214,10 @@ export function SearchScriptorium({
               height: { ideal: 720 },
             },
           },
-          { audio: false, video: { facingMode: { ideal: "environment" } } },
+          { audio: false, video: { facingMode: "environment" } },
         ];
-
         let lastError: unknown = null;
-        for (const constraints of constraintAttempts) {
+        for (const constraints of attempts) {
           try {
             stream = await navigator.mediaDevices.getUserMedia(constraints);
             break;
@@ -278,7 +255,7 @@ export function SearchScriptorium({
         }
 
         const video = videoRef.current;
-        if (!video || !ctx || !workCtx) return;
+        if (!video) return;
         video.srcObject = stream;
         try {
           await video.play();
@@ -286,150 +263,33 @@ export function SearchScriptorium({
           // muted + playsInline is already set on the video element
         }
 
-        const hints = new Map<number, boolean | number[]>();
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]);
-        const reader = new MultiFormatReader();
-        reader.setHints(hints as unknown as Map<ZxingDecodeHintType, unknown>);
-
+        const detector = new BarcodeDetectorCtor({ formats: ["ean_13"] });
         setScannerStatus("Наведите штрихкод в рамку");
 
-        const drawScaled = (
-          targetCtx: CanvasRenderingContext2D,
-          targetCanvas: HTMLCanvasElement,
-          sx: number,
-          sy: number,
-          sw: number,
-          sh: number,
-          targetWidth: number
-        ) => {
-          const scale = Math.min(Math.max(targetWidth / sw, 0.4), 2);
-          const outW = Math.max(1, Math.round(sw * scale));
-          const outH = Math.max(1, Math.round(sh * scale));
-          if (targetCanvas.width !== outW || targetCanvas.height !== outH) {
-            targetCanvas.width = outW;
-            targetCanvas.height = outH;
-          }
-          targetCtx.imageSmoothingEnabled = true;
-          targetCtx.imageSmoothingQuality = "high";
-          targetCtx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
-          return { outW, outH };
-        };
-
-        const decodeTarget = (
-          targetCtx: CanvasRenderingContext2D,
-          targetCanvas: HTMLCanvasElement
-        ): string | null => {
-          const w = targetCanvas.width;
-          const h = targetCanvas.height;
-          if (w < 32 || h < 24) return null;
-
-          const pixels = targetCtx.getImageData(0, 0, w, h).data;
-          const size = w * h;
-          const luminance = new Uint8ClampedArray(size);
-          for (let i = 0, p = 0; i < size; i++, p += 4) {
-            const r = pixels[p] ?? 0;
-            const g = pixels[p + 1] ?? 0;
-            const b = pixels[p + 2] ?? 0;
-            luminance[i] = (r * 77 + g * 150 + b * 29) >> 8;
-          }
-
-          const source = new RGBLuminanceSource(luminance, w, h);
-          const bitmap = new BinaryBitmap(new HybridBinarizer(source));
-          try {
-            const result = reader.decodeWithState(bitmap);
-            return result ? result.getText() : null;
-          } catch {
-            reader.reset();
-            return null;
-          }
-        };
-
-        const tryStrategy = (strategy: number): string | null => {
-          const vw = video.videoWidth;
-          const vh = video.videoHeight;
-          if (!vw || !vh) return null;
-
-          if (strategy === 0) {
-            // Horizontal band matching the guide frame
-            const sw = Math.round(vw * 0.9);
-            const sh = Math.round(vh * 0.44);
-            drawScaled(ctx, canvas, Math.round((vw - sw) / 2), Math.round((vh - sh) / 2), sw, sh, 1000);
-            return decodeTarget(ctx, canvas);
-          }
-
-          // Square crop around the centre + optional 90° rotation for sideways frames
-          const side = Math.round(Math.min(vw, vh) * 0.92);
-          const sx = Math.round((vw - side) / 2);
-          const sy = Math.round((vh - side) / 2);
-          const { outW, outH } = drawScaled(workCtx, workCanvas, sx, sy, side, side, 1000);
-
-          if (strategy === 1) {
-            return decodeTarget(workCtx, workCanvas);
-          }
-
-          canvas.width = outH;
-          canvas.height = outW;
-          ctx.save();
-          ctx.translate(canvas.width / 2, canvas.height / 2);
-          ctx.rotate(strategy === 2 ? Math.PI / 2 : -Math.PI / 2);
-          ctx.drawImage(workCanvas, -outW / 2, -outH / 2);
-          ctx.restore();
-          return decodeTarget(ctx, canvas);
-        };
-
-        const scanTick = () => {
+        const scanLoop = async () => {
           if (!active || accepted) return;
 
-          if (
-            processing ||
-            video.readyState < 2 ||
-            video.videoWidth === 0 ||
-            video.videoHeight === 0
-          ) {
-            timer = window.setTimeout(scanTick, 80);
-            return;
+          if (!detecting && video.readyState >= 2 && video.videoWidth > 0) {
+            detecting = true;
+            try {
+              const codes = await detector.detect(video);
+              for (const code of codes) {
+                if (code.rawValue) handleRawCode(code.rawValue);
+                if (accepted) break;
+              }
+            } catch {
+              // frame not ready or detector busy
+            } finally {
+              detecting = false;
+            }
           }
 
-          processing = true;
-          try {
-            tick += 1;
-
-            // Cycle through 4 strategies, trying 2 per frame
-            const start = tick % 4;
-            let text: string | null = null;
-            for (let offset = 0; offset < 2 && !text; offset++) {
-              text = tryStrategy((start + offset) % 4);
-            }
-            if (text) {
-              handleRawCode(text);
-            }
-
-            // Native BarcodeDetector assist (fast hardware path on Android Chrome)
-            if (nativeDetector && !nativePending && !accepted && tick % 2 === 0) {
-              nativePending = true;
-              nativeDetector
-                .detect(video)
-                .then((codes) => {
-                  for (const code of codes) {
-                    if (code.rawValue) handleRawCode(code.rawValue);
-                  }
-                })
-                .catch(() => undefined)
-                .finally(() => {
-                  nativePending = false;
-                });
-            }
-          } catch {
-            reader.reset();
-          } finally {
-            processing = false;
-            if (active && !accepted) {
-              timer = window.setTimeout(scanTick, 60);
-            }
+          if (active && !accepted) {
+            rafId = requestAnimationFrame(() => void scanLoop());
           }
         };
 
-        scanTick();
+        void scanLoop();
       } catch (err) {
         if (!active) return;
         const name = (err as { name?: string } | null)?.name;
@@ -448,7 +308,7 @@ export function SearchScriptorium({
 
     return () => {
       active = false;
-      if (timer !== null) window.clearTimeout(timer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
       if (stream) stream.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       if (videoRef.current) {
