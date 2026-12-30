@@ -67,37 +67,91 @@ const EnvironmentContext = createContext<EnvironmentContextValue>({
   bindBackButton: () => {},
 });
 
+const TELEGRAM_SCRIPT_SRC = "https://telegram.org/js/telegram-web-app.js";
+
+function loadTelegramScript(timeoutMs = 3500): Promise<void> {
+  return new Promise((resolve) => {
+    if (window.Telegram?.WebApp) {
+      resolve();
+      return;
+    }
+
+    let script = document.querySelector<HTMLScriptElement>('script[data-telegram-webapp="true"]');
+    if (!script) {
+      script = document.createElement("script");
+      script.src = TELEGRAM_SCRIPT_SRC;
+      script.async = true;
+      script.dataset.telegramWebapp = "true";
+      document.head.appendChild(script);
+    }
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      resolve();
+    };
+
+    script.addEventListener("load", finish, { once: true });
+    script.addEventListener("error", finish, { once: true });
+    window.setTimeout(finish, timeoutMs);
+  });
+}
+
 export function ArchiveEnvironmentProvider({ children }: { children: React.ReactNode }) {
+  const [ready, setReady] = useState(false);
   const [isTelegram, setIsTelegram] = useState(false);
   const [initData, setInitData] = useState("");
   const [custodianName, setCustodianName] = useState<string | null>(null);
   const [theme, setThemeState] = useState<ArchiveTheme>("obsidian");
 
   useEffect(() => {
-    const stored = window.localStorage.getItem("pinakes-theme");
-    if (stored === "obsidian" || stored === "vellum") {
-      setThemeState(stored);
-      document.documentElement.setAttribute("data-theme", stored);
-    } else {
-      document.documentElement.setAttribute("data-theme", "obsidian");
-    }
+    let cancelled = false;
 
-    const tg = window.Telegram?.WebApp;
-    if (tg && (tg.initData || tg.initDataUnsafe?.user)) {
-      setIsTelegram(true);
-      setInitData(tg.initData ?? "");
-      const u = tg.initDataUnsafe?.user;
-      if (u) {
-        const fullName = [u.first_name, u.last_name].filter(Boolean).join(" ") || u.username || null;
-        setCustodianName(fullName);
+    const init = async () => {
+      const stored = window.localStorage.getItem("pinakes-theme");
+      if (stored === "obsidian" || stored === "vellum") {
+        setThemeState(stored);
+        document.documentElement.setAttribute("data-theme", stored);
+      } else {
+        document.documentElement.setAttribute("data-theme", "obsidian");
       }
-      try {
-        tg.ready();
-        tg.expand();
-      } catch {
-        // Ignore desktop WebView quirks
+
+      const locationLookup = `${window.location.search}${window.location.hash}`;
+      const isTelegramEnvironment =
+        /Telegram/i.test(navigator.userAgent) ||
+        /(tgWebAppData|tgWebAppPlatform|tgWebAppVersion)=/.test(locationLookup);
+
+      // Load Telegram SDK only inside Telegram; standalone PWA never waits on telegram.org
+      if (isTelegramEnvironment) {
+        await loadTelegramScript(3500);
       }
-    }
+      if (cancelled) return;
+
+      const tg = window.Telegram?.WebApp;
+      if (tg && (tg.initData || tg.initDataUnsafe?.user)) {
+        setIsTelegram(true);
+        setInitData(tg.initData ?? "");
+        const u = tg.initDataUnsafe?.user;
+        if (u) {
+          const fullName = [u.first_name, u.last_name].filter(Boolean).join(" ") || u.username || null;
+          setCustodianName(fullName);
+        }
+        try {
+          tg.ready();
+          tg.expand();
+        } catch {
+          // Ignore desktop WebView quirks
+        }
+      }
+
+      setReady(true);
+    };
+
+    void init();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -200,7 +254,11 @@ export function ArchiveEnvironmentProvider({ children }: { children: React.React
     [isTelegram, initData, custodianName, theme, setTheme, toggleTheme, haptic, bindBackButton]
   );
 
-  return <EnvironmentContext.Provider value={value}>{children}</EnvironmentContext.Provider>;
+  return (
+    <EnvironmentContext.Provider value={value}>
+      {ready ? children : <div className="min-h-dvh bg-canvas" aria-hidden="true" />}
+    </EnvironmentContext.Provider>
+  );
 }
 
 export function useArchiveEnvironment(): EnvironmentContextValue {

@@ -97,27 +97,21 @@ export function ArchivePortability({ open, onOpenChange }: ArchivePortabilityPro
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Суверенитет Данных и Резервный Свод</DialogTitle>
-          <DialogDescription>ЭКСПОРТ И ИМПОРТ КАТАЛОГА PINAKES</DialogDescription>
+          <DialogTitle>Экспорт и импорт</DialogTitle>
+          <DialogDescription>РЕЗЕРВНАЯ КОПИЯ АРХИВА</DialogDescription>
         </DialogHeader>
 
-        <div className="p-5 space-y-5">
+        <div className="p-4 space-y-4 sm:p-5 safe-bottom">
           <div className="space-y-2.5">
-            <p className="font-mono text-[10px] uppercase tracking-inscription text-bronze">
-              Выгрузка полного архива
-            </p>
-            <p className="text-xs leading-relaxed text-ink-muted">
-              Все ваши книги, статусы, римские вердикты, своды и выписанные маргиналии принадлежат
-              исключительно вам и доступны для автономного хранения.
-            </p>
-            <div className="grid gap-2.5 sm:grid-cols-2 pt-1">
+            <p className="font-mono text-[10px] uppercase tracking-rubric text-bronze">Скачать</p>
+            <div className="grid gap-2 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => triggerDownload("json")}
                 className="inline-flex items-center justify-center gap-2 border border-bronze bg-bronze-dim px-4 py-2.5 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>Полный свод (JSON)</span>
+                <span>JSON</span>
               </button>
               <button
                 type="button"
@@ -125,19 +119,13 @@ export function ArchivePortability({ open, onOpenChange }: ArchivePortabilityPro
                 className="inline-flex items-center justify-center gap-2 border border-iron bg-elevated px-4 py-2.5 font-mono text-xs uppercase tracking-rubric text-ink hover:border-bronze"
               >
                 <Download className="h-3.5 w-3.5 text-bronze" />
-                <span>Реестр таблицей (CSV)</span>
+                <span>CSV</span>
               </button>
             </div>
           </div>
 
-          <div className="border-t border-iron pt-4 space-y-2.5">
-            <p className="font-mono text-[10px] uppercase tracking-inscription text-ink-faint">
-              Восстановление и слияние из JSON
-            </p>
-            <p className="text-xs leading-relaxed text-ink-muted">
-              При импорте существующие в библиотеке издания (совпадающие по ISBN-13) пропускаются без
-              дублирования.
-            </p>
+          <div className="space-y-2.5 border-t border-iron pt-4">
+            <p className="font-mono text-[10px] uppercase tracking-rubric text-ink-faint">Импорт JSON</p>
             <input
               ref={fileInputRef}
               type="file"
@@ -152,8 +140,9 @@ export function ArchivePortability({ open, onOpenChange }: ArchivePortabilityPro
               className="inline-flex w-full items-center justify-center gap-2 border border-iron-strong bg-sunken px-4 py-2.5 font-mono text-xs uppercase tracking-rubric text-ink transition-colors hover:border-bronze disabled:opacity-50"
             >
               <Upload className="h-3.5 w-3.5 text-bronze" />
-              <span>{importing ? "Сверка томов..." : "Загрузить архивный файл JSON"}</span>
+              <span>{importing ? "Загрузка…" : "Выбрать файл"}</span>
             </button>
+            <p className="font-mono text-[10px] text-ink-faint">Дубликаты по ISBN пропускаются.</p>
           </div>
         </div>
       </DialogContent>

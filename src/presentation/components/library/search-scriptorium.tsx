@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Flashlight, FlashlightOff, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
+import type { DecodeHintType as ZxingDecodeHintType } from "@zxing/library";
 import {
   cleanIsbn,
   formatIsbnDisplay,
@@ -14,6 +15,7 @@ import {
   READING_STATUSES,
   SOURCE_LABELS,
   type BookEntity,
+  type BookSource,
   type CodexEntity,
   type ReadingStatus,
 } from "@/domain/entities/book";
@@ -45,6 +47,25 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/presentation/components/ui/tabs";
 import { useArchiveNotice } from "@/presentation/components/ui/toast";
 import { cn } from "@/presentation/lib/utils";
+
+const PROVIDER_SHORT_LABELS: Record<BookSource, string> = {
+  fantlab: "FantLab",
+  ast: "АСТ",
+  rsl: "РГБ",
+  google_books: "Google",
+  apple_books: "Books",
+  open_library: "OpenLibrary",
+  internet_archive: "Archive",
+  crossref: "Crossref",
+  gutendex: "Gutenberg",
+  manual: "Вручную",
+};
+
+const QUICK_ADD_LABELS = {
+  DESIDERATUM: "Хочу",
+  IN_LECTIONE: "Читаю",
+  LECTUM: "Прочитано",
+} as const;
 
 interface SearchScriptoriumProps {
   open: boolean;
@@ -121,38 +142,45 @@ export function SearchScriptorium({
     resultsScrollRef.current?.scrollTo({ top: 0 });
   }, [debouncedQuery, tab]);
 
-  // ISBN-13 barcode scanner: ZXing (pure JS, works in Safari/Telegram WebView too),
-  // high-resolution rear camera, checksum validation and 3-frame consensus.
+  // ISBN-13 barcode scanner: ZXing on a cropped, grayscale central band for speed
+  // and accuracy; checksum validation + 3 identical reads before accepting.
   useEffect(() => {
     if (!scannerOpen) return;
 
     let active = true;
     let stream: MediaStream | null = null;
-    let controls: { stop: () => void } | null = null;
+    let timer: number | null = null;
+    let processing = false;
     let accepted = false;
     const consensus = new ScanConsensus(SCAN_CONFIRMATIONS_REQUIRED);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
     setScannerError(null);
-    setScannerStatus("Инициализация камеры…");
+    setScannerStatus("Запуск камеры…");
     setTorchAvailable(false);
     setTorchOn(false);
 
     async function startScanner() {
       if (!navigator.mediaDevices?.getUserMedia) {
-        setScannerError(
-          "Камера недоступна в этом браузере. Введите ISBN вручную в строку поиска."
-        );
+        setScannerError("Камера недоступна в этом браузере.");
         setScannerStatus("");
         return;
       }
 
       try {
-        const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] =
-          await Promise.all([import("@zxing/browser"), import("@zxing/library")]);
+        const {
+          BarcodeFormat,
+          BinaryBitmap,
+          DecodeHintType,
+          HybridBinarizer,
+          MultiFormatReader,
+          RGBLuminanceSource,
+        } = await import("@zxing/library");
         if (!active) return;
 
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
+        const constraintAttempts: MediaStreamConstraints[] = [
+          {
             audio: false,
             video: {
               facingMode: { ideal: "environment" },
@@ -160,15 +188,28 @@ export function SearchScriptorium({
               height: { ideal: 1080 },
               aspectRatio: { ideal: 16 / 9 },
             },
-          });
-        } catch {
-          // Fallback for devices rejecting high-resolution constraints
-          stream = await navigator.mediaDevices.getUserMedia({
+          },
+          {
             audio: false,
-            video: { facingMode: "environment" },
-          });
-        }
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+          },
+          { audio: false, video: { facingMode: { ideal: "environment" } } },
+        ];
 
+        let lastError: unknown = null;
+        for (const constraints of constraintAttempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraints);
+            break;
+          } catch (err) {
+            lastError = err;
+          }
+        }
+        if (!stream) throw lastError ?? new Error("camera unavailable");
         if (!active) {
           stream.getTracks().forEach((t) => t.stop());
           return;
@@ -180,64 +221,124 @@ export function SearchScriptorium({
           try {
             const caps = (videoTrack.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
               torch?: boolean;
+              focusMode?: string[];
             };
             if (caps.torch) setTorchAvailable(true);
+            if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+              try {
+                await videoTrack.applyConstraints({
+                  advanced: [{ focusMode: "continuous" } as unknown as MediaTrackConstraintSet],
+                });
+              } catch {
+                // continuous focus is not supported by this camera
+              }
+            }
           } catch {
-            // torch detection is best-effort
-          }
-          try {
-            await videoTrack.applyConstraints({
-              advanced: [{ focusMode: "continuous" } as unknown as MediaTrackConstraintSet],
-            });
-          } catch {
-            // continuous autofocus is not supported on all cameras
+            // capabilities are best-effort
           }
         }
 
         const video = videoRef.current;
-        if (!video) return;
+        if (!video || !ctx) return;
+        video.srcObject = stream;
+        try {
+          await video.play();
+        } catch {
+          // muted + playsInline is already set on the video element
+        }
 
         const hints = new Map<number, boolean | number[]>();
         hints.set(DecodeHintType.TRY_HARDER, true);
         hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]);
+        const reader = new MultiFormatReader();
+        reader.setHints(hints as unknown as Map<ZxingDecodeHintType, unknown>);
 
-        const reader = new BrowserMultiFormatReader(
-          hints as unknown as ConstructorParameters<typeof BrowserMultiFormatReader>[0],
-          { delayBetweenScanAttempts: 130, delayBetweenScanSuccess: 180 }
-        );
+        setScannerStatus("Наведите штрихкод в рамку");
 
-        setScannerStatus("Наведите камеру на штрихкод ISBN");
+        const scanTick = () => {
+          if (!active || accepted) return;
 
-        controls = await reader.decodeFromStream(stream, video, (result) => {
-          if (!active || accepted || !result) return;
-
-          const outcome = consensus.push(result.getText());
-          if (!outcome) return;
-
-          if (outcome.accepted) {
-            accepted = true;
-            haptic("success");
-            setScannerStatus(`ISBN ${outcome.code} подтверждён`);
-            setRawQuery(outcome.code);
-            setDebouncedQuery(outcome.code);
-            setScannerOpen(false);
-          } else {
-            setScannerStatus(
-              `Считываю ISBN ${outcome.code}… подтверждение ${outcome.streak}/${outcome.required}`
-            );
+          if (
+            processing ||
+            video.readyState < 2 ||
+            video.videoWidth === 0 ||
+            video.videoHeight === 0
+          ) {
+            timer = window.setTimeout(scanTick, 80);
+            return;
           }
-        });
+
+          processing = true;
+          try {
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            // Central horizontal band matching the on-screen guide frame
+            const cropW = Math.round(vw * 0.9);
+            const cropH = Math.round(vh * 0.44);
+            const sx = Math.round((vw - cropW) / 2);
+            const sy = Math.round((vh - cropH) / 2);
+            const scale = Math.min(Math.max(1000 / cropW, 1), 1.6);
+            const outW = Math.round(cropW * scale);
+            const outH = Math.round(cropH * scale);
+
+            if (canvas.width !== outW || canvas.height !== outH) {
+              canvas.width = outW;
+              canvas.height = outH;
+            }
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, outW, outH);
+
+            const pixels = ctx.getImageData(0, 0, outW, outH).data;
+            const size = outW * outH;
+            const luminance = new Uint8ClampedArray(size);
+            for (let i = 0, p = 0; i < size; i++, p += 4) {
+              const r = pixels[p] ?? 0;
+              const g = pixels[p + 1] ?? 0;
+              const b = pixels[p + 2] ?? 0;
+              luminance[i] = (r * 77 + g * 150 + b * 29) >> 8;
+            }
+
+            const source = new RGBLuminanceSource(luminance, outW, outH);
+            const bitmap = new BinaryBitmap(new HybridBinarizer(source));
+
+            try {
+              const result = reader.decodeWithState(bitmap);
+              const outcome = result ? consensus.push(result.getText()) : null;
+              if (outcome) {
+                if (outcome.accepted) {
+                  accepted = true;
+                  haptic("success");
+                  setRawQuery(outcome.code);
+                  setDebouncedQuery(outcome.code);
+                  setScannerOpen(false);
+                  return;
+                }
+                setScannerStatus(`Подтверждение ${outcome.streak}/${outcome.required}`);
+              }
+            } catch {
+              reader.reset();
+            }
+          } catch {
+            reader.reset();
+          } finally {
+            processing = false;
+            if (active && !accepted) {
+              timer = window.setTimeout(scanTick, 70);
+            }
+          }
+        };
+
+        scanTick();
       } catch (err) {
         if (!active) return;
         const name = (err as { name?: string } | null)?.name;
         if (name === "NotAllowedError" || name === "SecurityError") {
-          setScannerError(
-            "Доступ к камере запрещён. Разрешите использование камеры для Telegram и попробуйте снова."
-          );
+          setScannerError("Камера запрещена. Разрешите доступ в настройках Telegram.");
         } else if (name === "NotFoundError" || name === "OverconstrainedError") {
-          setScannerError("Камера не найдена на этом устройстве.");
+          setScannerError("Камера не найдена.");
         } else {
-          setScannerError("Не удалось запустить сканер. Введите ISBN вручную в строку поиска.");
+          setScannerError("Не удалось запустить камеру.");
         }
         setScannerStatus("");
       }
@@ -247,11 +348,7 @@ export function SearchScriptorium({
 
     return () => {
       active = false;
-      try {
-        controls?.stop();
-      } catch {
-        // ignore scanner cleanup errors
-      }
+      if (timer !== null) window.clearTimeout(timer);
       if (stream) stream.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       if (videoRef.current) {
@@ -407,9 +504,9 @@ export function SearchScriptorium({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Пополнение Книгохранилища</DialogTitle>
+          <DialogTitle>Внести книгу</DialogTitle>
           <DialogDescription className="text-[10px] leading-relaxed sm:text-[11px]">
-            ФЕДЕРАТИВНЫЙ ПОИСК ПО ОТКРЫТЫМ РЕЕСТРАМ И РУЧНОЙ СКРИПТОРИЙ
+            Открытые каталоги · вручную
           </DialogDescription>
         </DialogHeader>
 
@@ -420,10 +517,10 @@ export function SearchScriptorium({
         >
           <TabsList className="w-full px-0 sm:px-5">
             <TabsTrigger value="federated" className="flex-1 sm:flex-none">
-              Открытые источники
+              Поиск
             </TabsTrigger>
             <TabsTrigger value="manual" className="flex-1 sm:flex-none">
-              Ручной скрипторий
+              Вручную
             </TabsTrigger>
           </TabsList>
 
@@ -445,7 +542,7 @@ export function SearchScriptorium({
                   enterKeyHint="search"
                   value={rawQuery}
                   onChange={(e) => setRawQuery(e.target.value)}
-                  placeholder="Заглавие, автор или ISBN (например: Мастер и Маргарита, 9785171061548)..."
+                  placeholder="Название, автор или ISBN"
                   autoFocus={canAutoFocus}
                   className="h-11 w-full border border-iron-strong bg-sunken pl-9 pr-9 text-base text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none sm:h-10 sm:text-sm"
                 />
@@ -485,75 +582,18 @@ export function SearchScriptorium({
               ref={resultsScrollRef}
               className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5 sm:space-y-4"
             >
-              {/* Quick Classical / Modern Query Suggestions when empty */}
+              {/* Compact sources hint when empty */}
               {debouncedQuery.length < 2 && !scannerOpen && (
-                <div className="border border-iron bg-sunken/50 p-3 space-y-3 sm:p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-inscription text-ink-faint">
-                    Подключённые открытые библиографические базы
+                <div className="border border-iron bg-sunken/40 p-3 space-y-2.5 sm:p-4">
+                  <p className="font-mono text-[10px] leading-relaxed tracking-wider text-ink-faint">
+                    FantLab · АСТ · Google Books · Books Catalog · Open Library · Internet Archive ·
+                    РГБ · Crossref · Gutenberg
                   </p>
-                  <div className="grid grid-cols-2 gap-1.5 font-mono text-xs sm:grid-cols-3 lg:grid-cols-4 sm:gap-2">
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">FANTLAB</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Российские издательства: АСТ, Эксмо, Азбука, серии и ISBN
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">ИЗДАТЕЛЬСТВО АСТ</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Официальный каталог АСТ: новинки, серии, обложки и описания
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">GOOGLE BOOKS</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Крупнейший индекс, русскоязычные издания любых издательств
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">BOOKS CATALOG</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Русские и мировые электронные издания, аннотации, обложки
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">OPEN LIBRARY</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Мировой свод Internet Archive, ISBN и первоиздания
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">INTERNET ARCHIVE</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Оцифрованные книги и тексты из открытых коллекций
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">РГБ</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Каталог Российской государственной библиотеки: поиск по ISBN, выходные данные
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">CROSSREF</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Академические монографии, научные труды и издательства
-                      </div>
-                    </div>
-                    <div className="border border-iron bg-surface p-2">
-                      <div className="text-bronze">GUTENBERG</div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted font-sans">
-                        Античный и классический корпус текстов
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 sm:gap-2 sm:pt-1">
-                    <span className="font-mono text-[10px] uppercase text-ink-faint">Примеры:</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {[
                       "Мастер и Маргарита",
+                      "Государство Платон",
                       "Стивен Кинг",
-                      "Фукидид История",
-                      "Платон Государство",
                     ].map((sample) => (
                       <button
                         key={sample}
@@ -573,9 +613,9 @@ export function SearchScriptorium({
 
             {/* Camera ISBN Scanner Viewport */}
             {scannerOpen && (
-              <div className="border border-bronze/60 bg-sunken p-3 space-y-2.5">
+              <div className="border border-bronze/60 bg-sunken p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-rubric text-bronze">
-                  <span>Сканер штрихкода ISBN-13</span>
+                  <span>Сканер ISBN</span>
                   <div className="flex items-center gap-2">
                     {torchAvailable && !scannerError && (
                       <button
@@ -587,13 +627,14 @@ export function SearchScriptorium({
                             ? "border-bronze bg-bronze-dim text-bronze-bright"
                             : "border-iron bg-surface text-ink-muted hover:text-ink"
                         )}
+                        aria-label="Подсветка"
                       >
                         {torchOn ? (
                           <FlashlightOff className="h-3 w-3" />
                         ) : (
                           <Flashlight className="h-3 w-3" />
                         )}
-                        <span>{torchOn ? "Выключить свет" : "Подсветка"}</span>
+                        <span>Свет</span>
                       </button>
                     )}
                     <button
@@ -616,7 +657,7 @@ export function SearchScriptorium({
                       onClick={closeScannerAndFocusInput}
                       className="border border-iron bg-surface px-3 py-1.5 font-mono text-[11px] uppercase tracking-rubric text-ink-muted hover:border-bronze hover:text-ink"
                     >
-                      Ввести ISBN вручную
+                      Ввести вручную
                     </button>
                   </div>
                 ) : (
@@ -630,7 +671,7 @@ export function SearchScriptorium({
                         className="h-full w-full object-cover"
                       />
                       <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="relative h-24 w-[84%] max-w-[320px] border border-bronze/60 bg-black/5">
+                        <div className="relative h-[38%] w-[84%] max-w-[340px] border border-bronze/60 bg-black/5">
                           <span className="absolute -left-px -top-px h-4 w-4 border-l-2 border-t-2 border-bronze-bright" />
                           <span className="absolute -right-px -top-px h-4 w-4 border-r-2 border-t-2 border-bronze-bright" />
                           <span className="absolute -bottom-px -left-px h-4 w-4 border-b-2 border-l-2 border-bronze-bright" />
@@ -640,48 +681,43 @@ export function SearchScriptorium({
                       </div>
                     </div>
                     <p className="text-center font-mono text-[11px] text-ink-muted">
-                      {scannerStatus || "Держите штрихкод в рамке 1–2 секунды"}
-                    </p>
-                    <p className="text-center font-mono text-[10px] leading-relaxed text-ink-faint">
-                      Номер проверяется по контрольной цифре и принимается только после трёх
-                      одинаковых считываний подряд
+                      {scannerStatus || "Наведите штрихкод в рамку"}
                     </p>
                   </>
                 )}
               </div>
             )}
 
-            {/* Provider Telemetry Bar */}
+            {/* Provider status dots */}
             {searchResult.data && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-y border-iron py-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-faint">
-                <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-y border-iron py-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-faint">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   {searchResult.data.diagnostics.map((d) => (
-                    <span key={d.provider} className="inline-flex items-center gap-1.5">
+                    <span
+                      key={d.provider}
+                      className="inline-flex items-center gap-1.5"
+                      title={`${SOURCE_LABELS[d.provider]}: ${d.count} · ${d.latencyMs} мс`}
+                    >
                       <span
                         className={cn(
                           "inline-block h-1.5 w-1.5",
                           d.status === "ok" ? "bg-verdigris" : "bg-carmine"
                         )}
                       />
-                      <span>{SOURCE_LABELS[d.provider]}</span>
-                      <span className="text-ink-muted">
-                        ({d.count} · {d.latencyMs} мс)
-                      </span>
+                      <span>{PROVIDER_SHORT_LABELS[d.provider]}</span>
                     </span>
                   ))}
                 </div>
-                {searchResult.data.cached && (
-                  <span className="text-bronze">ЛОКАЛЬНЫЙ КЭШ АРХИВА</span>
-                )}
+                {searchResult.data.cached && <span className="text-bronze">кэш</span>}
               </div>
             )}
 
             {/* Results */}
             <div className="space-y-2.5">
               {searchResult.isFetching && (
-                <div className="flex items-center justify-center gap-2.5 py-12 font-mono text-xs uppercase tracking-rubric text-bronze">
+                <div className="flex items-center justify-center gap-2 py-12 font-mono text-xs text-bronze">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Опрос открытых книгохранилищ...</span>
+                  <span>Поиск…</span>
                 </div>
               )}
 
@@ -691,20 +727,16 @@ export function SearchScriptorium({
                   <div className="arch-frame relative border border-iron bg-sunken/50 p-6 text-center space-y-3">
                     {queryIsValidIsbn && normalizedQueryIsbn ? (
                       <>
-                        <p className="font-mono text-[10px] uppercase tracking-inscription text-bronze">
+                        <p className="font-mono text-[10px] uppercase tracking-rubric text-bronze">
                           ISBN{" "}
                           {formatIsbnDisplay(
                             normalizedQueryIsbn.isbn13,
                             normalizedQueryIsbn.isbn10
                           ) ?? cleanedQueryIsbn}
                         </p>
-                        <p className="font-serif text-base text-ink">
-                          ISBN корректен, но издание пока не найдено в открытых каталогах
-                        </p>
-                        <p className="mx-auto max-w-md font-mono text-[11px] leading-relaxed text-ink-muted">
-                          Возможно, это новинка или редкий тираж, которого ещё нет в FantLab,
-                          Google Books, Open Library, РГБ и других базах. Занесите книгу вручную —
-                          ISBN уже подставлен в формуляр.
+                        <p className="font-serif text-base text-ink">Издание не найдено</p>
+                        <p className="mx-auto max-w-sm font-mono text-[11px] leading-relaxed text-ink-muted">
+                          Возможно, новинка или редкий тираж. ISBN уже подставлен в формуляр.
                         </p>
                         <div className="pt-1">
                           <button
@@ -713,21 +745,16 @@ export function SearchScriptorium({
                             className="inline-flex items-center gap-2 border border-bronze bg-bronze-dim px-4 py-2 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
                           >
                             <PenLine className="h-3.5 w-3.5" />
-                            <span>Занести вручную по ISBN</span>
+                            <span>Занести вручную</span>
                           </button>
                         </div>
                       </>
                     ) : (
                       <>
-                        <p className="font-serif text-base text-ink">
-                          В открытых источниках совпадений не обнаружено
-                        </p>
+                        <p className="font-serif text-base text-ink">Ничего не найдено</p>
                         <p className="font-mono text-xs text-ink-muted">
-                          {queryLooksLikeIsbn
-                            ? "Проверьте ISBN — контрольная цифра не сходится. "
-                            : ""}
-                          Уточните запрос или оформите редкое издание через вкладку «Ручной
-                          скрипторий».
+                          {queryLooksLikeIsbn ? "Проверьте ISBN. " : ""}
+                          Уточните запрос или внесите книгу вручную.
                         </p>
                       </>
                     )}
@@ -773,8 +800,8 @@ export function SearchScriptorium({
                             <h4 className="font-serif text-base font-semibold text-ink">
                               {item.title}
                             </h4>
-                            <span className="border border-iron px-1.5 py-0.5 font-mono text-[9px] uppercase text-bronze">
-                              {item.matchedSources.map((s) => SOURCE_LABELS[s]).join(" + ")}
+                            <span className="font-mono text-[9px] uppercase tracking-wider text-bronze">
+                              {item.matchedSources.map((s) => PROVIDER_SHORT_LABELS[s]).join(" · ")}
                             </span>
                           </div>
                           {item.subtitle && (
@@ -785,14 +812,14 @@ export function SearchScriptorium({
                           <p className="mt-0.5 text-xs text-ink-muted">
                             {item.authors.join(", ")}
                           </p>
-                          <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-ink-faint">
-                            {item.publishedYear && <span>{item.publishedYear} г.</span>}
-                            {item.publisher && <span>{item.publisher}</span>}
-                            {item.pageCount && <span>{item.pageCount} стр.</span>}
-                            {item.isbn13 && <span>ISBN {item.isbn13}</span>}
+                          <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[10px] text-ink-faint">
+                            {item.publishedYear && <span>{item.publishedYear}</span>}
+                            {item.publisher && <span>· {item.publisher}</span>}
+                            {item.pageCount && <span>· {item.pageCount} с.</span>}
+                            {item.isbn13 && <span>· ISBN {item.isbn13}</span>}
                           </div>
                           {item.description && (
-                            <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-ink-muted">
+                            <p className="mt-1.5 line-clamp-1 text-[11px] leading-relaxed text-ink-muted">
                               {item.description}
                             </p>
                           )}
@@ -802,7 +829,7 @@ export function SearchScriptorium({
                           {alreadyOwned ? (
                             <span className="inline-flex items-center gap-1.5 border border-bronze/50 bg-bronze-dim px-2.5 py-1 font-mono text-[10px] uppercase tracking-rubric text-bronze-bright">
                               <Check className="h-3 w-3" />
-                              Уже в вашем своде
+                              В своде
                             </span>
                           ) : (
                             <>
@@ -812,6 +839,7 @@ export function SearchScriptorium({
                                   <button
                                     key={st}
                                     type="button"
+                                    title={READING_STATUS_META[st].label}
                                     disabled={Boolean(addingKey)}
                                     onClick={() => handleImportCandidate(item, st)}
                                     className={cn(
@@ -821,7 +849,7 @@ export function SearchScriptorium({
                                         : "border-iron bg-surface text-ink-muted hover:border-bronze/60 hover:text-ink"
                                     )}
                                   >
-                                    {busy ? "Запись..." : READING_STATUS_META[st].label}
+                                    {busy ? "…" : QUICK_ADD_LABELS[st]}
                                   </button>
                                 );
                               })}
@@ -842,7 +870,7 @@ export function SearchScriptorium({
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Заглавие фолианта *
+                    Название *
                   </label>
                   <input
                     ref={manualTitleRef}
@@ -850,14 +878,14 @@ export function SearchScriptorium({
                     required
                     value={mTitle}
                     onChange={(e) => setMTitle(e.target.value)}
-                    placeholder="Например: Поэтика"
+                    placeholder="Поэтика"
                     className="h-10 w-full border border-iron bg-sunken px-3 text-base text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none sm:h-9 sm:text-sm"
                   />
                 </div>
 
                 <div>
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Оригинальное заглавие / подзаголовок
+                    Подзаголовок
                   </label>
                   <input
                     type="text"
@@ -870,7 +898,7 @@ export function SearchScriptorium({
 
                 <div>
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Автор(ы) через запятую *
+                    Авторы *
                   </label>
                   <input
                     type="text"
@@ -884,7 +912,7 @@ export function SearchScriptorium({
 
                 <div>
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Полка хранения (Статус)
+                    Статус
                   </label>
                   <Select
                     value={mStatus}
@@ -905,7 +933,7 @@ export function SearchScriptorium({
 
                 <div>
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Издательство / серия
+                    Издательство
                   </label>
                   <input
                     type="text"
@@ -919,7 +947,7 @@ export function SearchScriptorium({
                 <div className="grid grid-cols-3 gap-2 sm:col-span-2">
                   <div>
                     <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                      Год издания
+                      Год
                     </label>
                     <input
                       type="number"
@@ -961,7 +989,7 @@ export function SearchScriptorium({
 
                 <div className="sm:col-span-2">
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Ссылка на обложку (необязательно)
+                    Обложка (URL)
                   </label>
                   <input
                     type="url"
@@ -975,7 +1003,7 @@ export function SearchScriptorium({
                 {codices.length > 0 && (
                   <div className="sm:col-span-2">
                     <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                      Причислить к таблицам (сводам)
+                      Своды
                     </label>
                     <div className="flex flex-wrap gap-2">
                       {codices.map((c) => {
@@ -1006,13 +1034,13 @@ export function SearchScriptorium({
 
                 <div className="sm:col-span-2">
                   <label className="mb-1 block font-mono text-[10px] uppercase tracking-rubric text-ink-muted">
-                    Библиографическая аннотация
+                    Аннотация
                   </label>
                   <textarea
                     rows={3}
                     value={mDescription}
                     onChange={(e) => setMDescription(e.target.value)}
-                    placeholder="Краткое описание содержания или особенностей издания..."
+                    placeholder="Описание издания..."
                     className="w-full border border-iron bg-sunken p-3 text-sm text-ink placeholder:text-ink-faint focus:border-bronze focus:outline-none"
                   />
                 </div>
