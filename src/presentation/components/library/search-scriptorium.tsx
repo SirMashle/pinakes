@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, Check, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
+import { Camera, Check, Flashlight, FlashlightOff, Image as ImageIcon, Loader2, PenLine, ScanLine, Search, X } from "lucide-react";
 import {
   cleanIsbn,
   formatIsbnDisplay,
@@ -86,6 +86,11 @@ export function SearchScriptorium({
   const [scannerError, setScannerError] = useState<string | null>(null);
   const [scannerCandidate, setScannerCandidate] = useState<string | null>(null);
   const [scannerBusy, setScannerBusy] = useState(false);
+  const [scannerSession, setScannerSession] = useState(0);
+  const [scannerReady, setScannerReady] = useState(false);
+  const [scannerStatus, setScannerStatus] = useState("Запуск камеры…");
+  const [torchAvailable, setTorchAvailable] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
 
   // Manual form states
@@ -101,7 +106,10 @@ export function SearchScriptorium({
   const [mStatus, setMStatus] = useState<ReadingStatus>("DESIDERATUM");
   const [mCodexIds, setMCodexIds] = useState<string[]>([]);
 
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const shutterLockRef = useRef(false);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const resultsScrollRef = useRef<HTMLDivElement | null>(null);
   const manualTitleRef = useRef<HTMLInputElement | null>(null);
@@ -136,6 +144,169 @@ export function SearchScriptorium({
     resultsScrollRef.current?.scrollTo({ top: 0 });
   }, [debouncedQuery, tab]);
 
+  // Live camera preview for aiming; the actual capture is a full-resolution still
+  // (ImageCapture.takePhoto on the camera track, with a canvas frame fallback).
+  useEffect(() => {
+    const shouldRun = scannerOpen && !scannerCandidate && !scannerError;
+    if (!shouldRun) return;
+
+    let active = true;
+    let stream: MediaStream | null = null;
+    setScannerReady(false);
+    setScannerStatus("Запуск камеры…");
+    setTorchAvailable(false);
+    setTorchOn(false);
+
+    async function startPreview() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setScannerError("Камера недоступна. Выберите фото из галереи или введите ISBN вручную.");
+        return;
+      }
+
+      try {
+        const attempts: MediaStreamConstraints[] = [
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1920 },
+              height: { exact: 1080 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1080 },
+              height: { exact: 1920 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1280 },
+              height: { exact: 720 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 720 },
+              height: { exact: 1280 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 },
+            },
+          },
+          { audio: false, video: { facingMode: "environment" } },
+        ];
+
+        let lastError: unknown = null;
+        for (const constraints of attempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraints);
+            break;
+          } catch (err) {
+            lastError = err;
+          }
+        }
+        if (!stream) throw lastError ?? new Error("camera unavailable");
+        if (!active) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          try {
+            const settings = track.getSettings();
+            const w = settings.width ?? 0;
+            const h = settings.height ?? 0;
+            if (w > 0 && Math.max(w, h) < 1280) {
+              const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
+                width?: { max?: number };
+                height?: { max?: number };
+              };
+              await track.applyConstraints({
+                width: { ideal: Math.min(caps.width?.max ?? 1920, 1920) },
+                height: { ideal: Math.min(caps.height?.max ?? 1080, 1080) },
+              });
+            }
+          } catch {
+            // keep current track settings
+          }
+          try {
+            const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
+              torch?: boolean;
+              focusMode?: string[];
+            };
+            if (caps.torch) setTorchAvailable(true);
+            if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+              try {
+                await track.applyConstraints({
+                  advanced: [{ focusMode: "continuous" } as unknown as MediaTrackConstraintSet],
+                });
+              } catch {
+                // continuous focus is not supported by this camera
+              }
+            }
+          } catch {
+            // capabilities are best-effort
+          }
+        }
+
+        const video = videoRef.current;
+        if (!video || !active) return;
+        video.srcObject = stream;
+        try {
+          await video.play();
+        } catch {
+          // muted + playsInline is already set on the video element
+        }
+        if (!active) return;
+        setScannerReady(true);
+        setScannerStatus("Наведите штрихкод в рамку");
+      } catch (err) {
+        if (!active) return;
+        const name = (err as { name?: string } | null)?.name;
+        if (name === "NotAllowedError" || name === "SecurityError") {
+          setScannerError(
+            "Камера запрещена. Разрешите доступ в настройках Telegram или выберите фото из галереи."
+          );
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          setScannerError("Камера не найдена. Выберите фото из галереи.");
+        } else {
+          setScannerError(
+            "Не удалось запустить камеру. Выберите фото из галереи или введите ISBN вручную."
+          );
+        }
+      }
+    }
+
+    void startPreview();
+
+    return () => {
+      active = false;
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (streamRef.current === stream) streamRef.current = null;
+      if (videoRef.current) {
+        try {
+          videoRef.current.srcObject = null;
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [scannerOpen, scannerCandidate, scannerError, scannerSession, haptic]);
 
   const searchResult = useExternalBookSearch(debouncedQuery);
 
@@ -155,18 +326,48 @@ export function SearchScriptorium({
     setTimeout(() => manualTitleRef.current?.focus(), 150);
   };
 
-  const triggerNativeCamera = () => {
-    const input = cameraInputRef.current;
+  const stopCameraStream = () => {
+    const stream = streamRef.current;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (videoRef.current) {
+      try {
+        videoRef.current.srcObject = null;
+      } catch {
+        // ignore
+      }
+    }
+    setScannerReady(false);
+  };
+
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as unknown as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+      haptic("selection");
+    } catch {
+      setTorchAvailable(false);
+    }
+  };
+
+  const openGalleryPicker = () => {
+    const input = galleryInputRef.current;
     if (!input) return;
     input.value = "";
     input.click();
   };
 
-  const handleCameraPhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleGalleryPhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
 
+    stopCameraStream();
     setScannerOpen(true);
     setScannerCandidate(null);
     setScannerError(null);
@@ -189,14 +390,95 @@ export function SearchScriptorium({
     }
   };
 
+  const handleShutter = async () => {
+    if (shutterLockRef.current || !scannerReady) return;
+    const stream = streamRef.current;
+    const track = stream?.getVideoTracks()[0];
+    if (!stream || !track) return;
+
+    shutterLockRef.current = true;
+    setScannerBusy(true);
+    haptic("light");
+
+    try {
+      let file: File | null = null;
+      const ImageCaptureCtor = (
+        window as unknown as {
+          ImageCapture?: new (track: MediaStreamTrack) => { takePhoto: () => Promise<Blob> };
+        }
+      ).ImageCapture;
+
+      if (ImageCaptureCtor) {
+        try {
+          const capture = new ImageCaptureCtor(track);
+          const blob = await Promise.race<Blob>([
+            capture.takePhoto(),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error("capture timeout")), 4500)
+            ),
+          ]);
+          if (blob && blob.size > 0) {
+            file = new File([blob], "capture.jpg", { type: blob.type || "image/jpeg" });
+          }
+        } catch {
+          file = null;
+        }
+      }
+
+      if (!file) {
+        // Fallback: native-resolution frame from the live video
+        const video = videoRef.current;
+        if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+          const canvas = document.createElement("canvas");
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const blob = await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob(resolve, "image/jpeg", 0.95)
+            );
+            if (blob) file = new File([blob], "frame.jpg", { type: "image/jpeg" });
+          }
+        }
+      }
+
+      stopCameraStream();
+
+      if (!file) {
+        haptic("error");
+        setScannerError("Не удалось сделать снимок. Попробуйте ещё раз.");
+        return;
+      }
+
+      const isbn = await decodeIsbnFromImageFile(file);
+      if (!isbn) {
+        haptic("error");
+        setScannerError("Штрихкод не распознан. Сфотографируйте ближе и ровнее.");
+      } else {
+        haptic("success");
+        setScannerCandidate(isbn);
+      }
+    } catch {
+      haptic("error");
+      setScannerError("Не удалось сделать снимок. Попробуйте ещё раз.");
+    } finally {
+      shutterLockRef.current = false;
+      setScannerBusy(false);
+    }
+  };
+
   const closeScannerAndFocusInput = () => {
+    stopCameraStream();
     setScannerOpen(false);
     setScannerCandidate(null);
     setScannerError(null);
+    setScannerBusy(false);
     setTimeout(() => searchInputRef.current?.focus(), 120);
   };
 
   const closeScanner = () => {
+    stopCameraStream();
     setScannerOpen(false);
     setScannerCandidate(null);
     setScannerError(null);
@@ -207,24 +489,24 @@ export function SearchScriptorium({
     setScannerCandidate(null);
     setScannerError(null);
     setScannerBusy(false);
+    setScannerSession((value) => value + 1);
     setScannerOpen(true);
     haptic("selection");
-    // Called synchronously inside the user gesture so the native camera opens immediately
-    triggerNativeCamera();
   };
 
   const scanAgain = () => {
     setScannerCandidate(null);
     setScannerError(null);
     setScannerBusy(false);
+    setScannerSession((value) => value + 1);
     setScannerOpen(true);
     haptic("selection");
-    triggerNativeCamera();
   };
 
   const confirmScannedIsbn = () => {
     if (!scannerCandidate) return;
     haptic("success");
+    stopCameraStream();
     setRawQuery(scannerCandidate);
     setDebouncedQuery(scannerCandidate);
     setScannerOpen(false);
@@ -233,6 +515,7 @@ export function SearchScriptorium({
 
   const handleDialogOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
+      stopCameraStream();
       setScannerOpen(false);
       setScannerCandidate(null);
       setScannerError(null);
@@ -345,11 +628,10 @@ export function SearchScriptorium({
   return (
     <>
       <input
-        ref={cameraInputRef}
+        ref={galleryInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
-        onChange={(event) => void handleCameraPhoto(event)}
+        onChange={(event) => void handleGalleryPhoto(event)}
         className="sr-only"
         tabIndex={-1}
         aria-hidden="true"
@@ -470,26 +752,43 @@ export function SearchScriptorium({
                 </div>
               )}
 
-            {/* Native camera ISBN scanner */}
+            {/* ISBN scanner: live preview + full-resolution still capture */}
             {scannerOpen && (
-              <div className="border border-bronze/60 bg-sunken p-3 space-y-3">
-                <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-rubric text-bronze">
+              <div className="border border-bronze/60 bg-sunken p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-rubric text-bronze">
                   <span>Сканер ISBN</span>
-                  <button
-                    type="button"
-                    onClick={closeScanner}
-                    className="text-ink-muted hover:text-ink"
-                  >
-                    Закрыть
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {torchAvailable && scannerReady && (
+                      <button
+                        type="button"
+                        onClick={() => void toggleTorch()}
+                        aria-label="Подсветка"
+                        className={cn(
+                          "inline-flex items-center gap-1 border px-2 py-1 text-[10px] uppercase tracking-rubric transition-colors",
+                          torchOn
+                            ? "border-bronze bg-bronze-dim text-bronze-bright"
+                            : "border-iron bg-surface text-ink-muted hover:text-ink"
+                        )}
+                      >
+                        {torchOn ? (
+                          <FlashlightOff className="h-3 w-3" />
+                        ) : (
+                          <Flashlight className="h-3 w-3" />
+                        )}
+                        <span>Свет</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={closeScanner}
+                      className="text-ink-muted hover:text-ink"
+                    >
+                      Закрыть
+                    </button>
+                  </div>
                 </div>
 
-                {scannerBusy ? (
-                  <div className="flex items-center justify-center gap-2 py-5 font-mono text-xs text-ink-muted">
-                    <Loader2 className="h-4 w-4 animate-spin text-bronze" />
-                    <span>Распознаю штрихкод…</span>
-                  </div>
-                ) : scannerCandidate ? (
+                {scannerCandidate ? (
                   <div className="space-y-3 border border-bronze/50 bg-bronze-dim/30 p-4 text-center">
                     <p className="font-mono text-[10px] uppercase tracking-rubric text-bronze">
                       Распознан ISBN
@@ -514,35 +813,89 @@ export function SearchScriptorium({
                       </button>
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-3 py-1 text-center">
-                    <p
-                      className={cn(
-                        "mx-auto max-w-sm text-xs leading-relaxed",
-                        scannerError ? "text-carmine-ink" : "text-ink-muted"
-                      )}
-                    >
-                      {scannerError ??
-                        "Сфотографируйте штрихкод на обороте книги — откроется камера телефона."}
+                ) : scannerError ? (
+                  <div className="space-y-3 py-2 text-center">
+                    <p className="mx-auto max-w-md text-xs leading-relaxed text-carmine-ink">
+                      {scannerError}
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"
                         onClick={scanAgain}
-                        className="inline-flex items-center gap-2 border border-bronze bg-bronze-dim px-4 py-2 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
+                        className="inline-flex items-center gap-1.5 border border-bronze bg-bronze-dim px-4 py-2 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas"
                       >
                         <Camera className="h-3.5 w-3.5" />
-                        <span>Сфотографировать</span>
+                        <span>Повторить</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openGalleryPicker}
+                        className="inline-flex items-center gap-1.5 border border-iron bg-surface px-3 py-2 font-mono text-[11px] uppercase tracking-rubric text-ink-muted transition-colors hover:border-bronze hover:text-ink"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 text-bronze" />
+                        <span>Из галереи</span>
                       </button>
                       <button
                         type="button"
                         onClick={closeScannerAndFocusInput}
-                        className="border border-iron bg-surface px-3 py-2 font-mono text-[11px] uppercase tracking-rubric text-ink-muted hover:text-ink"
+                        className="px-2 py-2 font-mono text-[11px] uppercase tracking-rubric text-ink-faint hover:text-ink"
                       >
-                        Ввести вручную
+                        Вручную
                       </button>
                     </div>
                   </div>
+                ) : (
+                  <>
+                    <div className="relative mx-auto aspect-[4/3] w-full max-w-md overflow-hidden border border-iron bg-black">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        muted
+                        playsInline
+                        className="h-full w-full object-cover"
+                      />
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="relative h-[34%] w-[86%] max-w-[330px] border border-bronze/60 bg-black/5">
+                          <span className="absolute -left-px -top-px h-4 w-4 border-l-2 border-t-2 border-bronze-bright" />
+                          <span className="absolute -right-px -top-px h-4 w-4 border-r-2 border-t-2 border-bronze-bright" />
+                          <span className="absolute -bottom-px -left-px h-4 w-4 border-b-2 border-l-2 border-bronze-bright" />
+                          <span className="absolute -bottom-px -right-px h-4 w-4 border-b-2 border-r-2 border-bronze-bright" />
+                          <span className="absolute left-1 right-1 top-1/2 h-px bg-carmine/80" />
+                        </div>
+                      </div>
+                      {(!scannerReady || scannerBusy) && (
+                        <div className="absolute inset-0 flex items-center justify-center gap-2 bg-black/70 px-3 text-center font-mono text-[11px] text-ink">
+                          {scannerBusy && <Loader2 className="h-4 w-4 animate-spin text-bronze" />}
+                          <span>{scannerBusy ? "Распознаю штрихкод…" : scannerStatus}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={openGalleryPicker}
+                        disabled={scannerBusy}
+                        className="inline-flex items-center gap-1.5 border border-iron bg-surface px-3 py-2 font-mono text-[11px] uppercase tracking-rubric text-ink-muted transition-colors hover:border-bronze hover:text-ink disabled:opacity-50"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 text-bronze" />
+                        <span>Галерея</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleShutter()}
+                        disabled={!scannerReady || scannerBusy}
+                        className="inline-flex items-center gap-2 border border-bronze bg-bronze-dim px-5 py-2 font-mono text-xs uppercase tracking-rubric text-bronze-bright transition-colors hover:bg-bronze hover:text-canvas disabled:opacity-50"
+                      >
+                        <Camera className="h-4 w-4" />
+                        <span>Снять</span>
+                      </button>
+                    </div>
+                    <p className="text-center font-mono text-[10px] text-ink-faint">
+                      {scannerReady
+                        ? "Снимок сохраняется в полном разрешении камеры"
+                        : scannerStatus}
+                    </p>
+                  </>
                 )}
               </div>
             )}
