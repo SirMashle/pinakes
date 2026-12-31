@@ -141,16 +141,23 @@ async function decodeWithZxing(
   }
 }
 
+export interface DecodedBarcodeImage {
+  isbn: string | null;
+  width: number;
+  height: number;
+}
+
 /**
  * Decodes an ISBN-13 (EAN-13) from a full-resolution photo taken with the
  * phone's native camera. Tries the native BarcodeDetector first, then ZXing
  * on the still image (including rotated and higher-resolution passes).
  */
-export async function decodeIsbnFromImageFile(file: File): Promise<string | null> {
+export async function decodeIsbnFromImageFile(file: File): Promise<DecodedBarcodeImage> {
   const image = await loadImage(file);
+  const dimensions = { width: image.width, height: image.height };
   try {
     const native = await tryNativeDetector(image);
-    if (native) return native;
+    if (native) return { isbn: native, ...dimensions };
 
     const attempts: Array<{ maxDimension: number; rotation: 0 | 90 | 270 }> = [
       { maxDimension: 1600, rotation: 0 },
@@ -161,9 +168,9 @@ export async function decodeIsbnFromImageFile(file: File): Promise<string | null
 
     for (const attempt of attempts) {
       const isbn = await decodeWithZxing(image, attempt.maxDimension, attempt.rotation);
-      if (isbn) return isbn;
+      if (isbn) return { isbn, ...dimensions };
     }
-    return null;
+    return { isbn: null, ...dimensions };
   } finally {
     image.release();
   }

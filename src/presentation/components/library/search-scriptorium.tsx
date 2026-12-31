@@ -89,6 +89,9 @@ export function SearchScriptorium({
   const [scannerSession, setScannerSession] = useState(0);
   const [scannerReady, setScannerReady] = useState(false);
   const [scannerStatus, setScannerStatus] = useState("Запуск камеры…");
+  const [streamInfo, setStreamInfo] = useState("");
+  const [captureInfo, setCaptureInfo] = useState("");
+  const [capturePreviewUrl, setCapturePreviewUrl] = useState<string | null>(null);
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
@@ -154,6 +157,7 @@ export function SearchScriptorium({
     let stream: MediaStream | null = null;
     setScannerReady(false);
     setScannerStatus("Запуск камеры…");
+    setStreamInfo("");
     setTorchAvailable(false);
     setTorchOn(false);
 
@@ -185,6 +189,30 @@ export function SearchScriptorium({
             audio: false,
             video: {
               facingMode: { ideal: "environment" },
+              width: { exact: 1600 },
+              height: { exact: 1200 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1200 },
+              height: { exact: 1600 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { exact: 1440 },
+              height: { exact: 1080 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
               width: { exact: 1280 },
               height: { exact: 720 },
             },
@@ -201,8 +229,8 @@ export function SearchScriptorium({
             audio: false,
             video: {
               facingMode: { ideal: "environment" },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
               frameRate: { ideal: 30 },
             },
           },
@@ -273,6 +301,7 @@ export function SearchScriptorium({
           // muted + playsInline is already set on the video element
         }
         if (!active) return;
+        setStreamInfo(`${video.videoWidth}×${video.videoHeight}`);
         setScannerReady(true);
         setScannerStatus("Наведите штрихкод в рамку");
       } catch (err) {
@@ -326,6 +355,21 @@ export function SearchScriptorium({
     setTimeout(() => manualTitleRef.current?.focus(), 150);
   };
 
+  const resetCapturePreview = () => {
+    setCapturePreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  };
+
+  const showCapturePreview = (file: File) => {
+    const nextUrl = URL.createObjectURL(file);
+    setCapturePreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
+  };
+
   const stopCameraStream = () => {
     const stream = streamRef.current;
     if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -371,16 +415,19 @@ export function SearchScriptorium({
     setScannerOpen(true);
     setScannerCandidate(null);
     setScannerError(null);
+    setCaptureInfo("");
     setScannerBusy(true);
+    showCapturePreview(file);
 
     try {
-      const isbn = await decodeIsbnFromImageFile(file);
-      if (!isbn) {
+      const result = await decodeIsbnFromImageFile(file);
+      setCaptureInfo(`${result.width}×${result.height}`);
+      if (!result.isbn) {
         haptic("error");
         setScannerError("Штрихкод не распознан. Сфотографируйте ближе и ровнее.");
       } else {
         haptic("success");
-        setScannerCandidate(isbn);
+        setScannerCandidate(result.isbn);
       }
     } catch {
       haptic("error");
@@ -398,25 +445,69 @@ export function SearchScriptorium({
 
     shutterLockRef.current = true;
     setScannerBusy(true);
+    setCaptureInfo("");
     haptic("light");
 
     try {
       let file: File | null = null;
       const ImageCaptureCtor = (
         window as unknown as {
-          ImageCapture?: new (track: MediaStreamTrack) => { takePhoto: () => Promise<Blob> };
+          ImageCapture?: new (track: MediaStreamTrack) => {
+            getPhotoCapabilities?: () => Promise<{
+              imageWidth?: { max?: number };
+              imageHeight?: { max?: number };
+            }>;
+            setOptions?: (options: {
+              imageWidth?: number;
+              imageHeight?: number;
+            }) => Promise<void>;
+            takePhoto: (settings?: {
+              imageWidth?: number;
+              imageHeight?: number;
+            }) => Promise<Blob>;
+          };
         }
       ).ImageCapture;
 
       if (ImageCaptureCtor) {
         try {
           const capture = new ImageCaptureCtor(track);
-          const blob = await Promise.race<Blob>([
-            capture.takePhoto(),
-            new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error("capture timeout")), 4500)
-            ),
-          ]);
+          let photoSettings: { imageWidth?: number; imageHeight?: number } | undefined;
+
+          try {
+            const photoCaps = await capture.getPhotoCapabilities?.();
+            const maxW = photoCaps?.imageWidth?.max ?? 0;
+            const maxH = photoCaps?.imageHeight?.max ?? 0;
+            if (maxW > 0 && maxH > 0) {
+              photoSettings = { imageWidth: maxW, imageHeight: maxH };
+              try {
+                await capture.setOptions?.(photoSettings);
+              } catch {
+                // some builds reject setOptions but accept settings in takePhoto
+              }
+            }
+          } catch {
+            photoSettings = undefined;
+          }
+
+          const takeWithTimeout = (settings?: { imageWidth?: number; imageHeight?: number }) =>
+            Promise.race<Blob>([
+              capture.takePhoto(settings),
+              new Promise<never>((_, reject) =>
+                window.setTimeout(() => reject(new Error("capture timeout")), 4500)
+              ),
+            ]);
+
+          let blob: Blob | null = null;
+          try {
+            blob = await takeWithTimeout(photoSettings);
+          } catch {
+            try {
+              blob = await takeWithTimeout(undefined);
+            } catch {
+              blob = null;
+            }
+          }
           if (blob && blob.size > 0) {
             file = new File([blob], "capture.jpg", { type: blob.type || "image/jpeg" });
           }
@@ -451,13 +542,15 @@ export function SearchScriptorium({
         return;
       }
 
-      const isbn = await decodeIsbnFromImageFile(file);
-      if (!isbn) {
+      showCapturePreview(file);
+      const result = await decodeIsbnFromImageFile(file);
+      setCaptureInfo(`${result.width}×${result.height}`);
+      if (!result.isbn) {
         haptic("error");
         setScannerError("Штрихкод не распознан. Сфотографируйте ближе и ровнее.");
       } else {
         haptic("success");
-        setScannerCandidate(isbn);
+        setScannerCandidate(result.isbn);
       }
     } catch {
       haptic("error");
@@ -470,6 +563,8 @@ export function SearchScriptorium({
 
   const closeScannerAndFocusInput = () => {
     stopCameraStream();
+    resetCapturePreview();
+    setCaptureInfo("");
     setScannerOpen(false);
     setScannerCandidate(null);
     setScannerError(null);
@@ -479,6 +574,8 @@ export function SearchScriptorium({
 
   const closeScanner = () => {
     stopCameraStream();
+    resetCapturePreview();
+    setCaptureInfo("");
     setScannerOpen(false);
     setScannerCandidate(null);
     setScannerError(null);
@@ -489,6 +586,8 @@ export function SearchScriptorium({
     setScannerCandidate(null);
     setScannerError(null);
     setScannerBusy(false);
+    setCaptureInfo("");
+    resetCapturePreview();
     setScannerSession((value) => value + 1);
     setScannerOpen(true);
     haptic("selection");
@@ -498,6 +597,8 @@ export function SearchScriptorium({
     setScannerCandidate(null);
     setScannerError(null);
     setScannerBusy(false);
+    setCaptureInfo("");
+    resetCapturePreview();
     setScannerSession((value) => value + 1);
     setScannerOpen(true);
     haptic("selection");
@@ -516,6 +617,8 @@ export function SearchScriptorium({
   const handleDialogOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       stopCameraStream();
+      resetCapturePreview();
+      setCaptureInfo("");
       setScannerOpen(false);
       setScannerCandidate(null);
       setScannerError(null);
@@ -796,6 +899,19 @@ export function SearchScriptorium({
                     <p className="font-lapidary text-xl tracking-[0.12em] text-ink">
                       {formatIsbnDisplay(scannerCandidate, null) ?? scannerCandidate}
                     </p>
+                    {capturePreviewUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={capturePreviewUrl}
+                        alt="Сделанный снимок"
+                        className="mx-auto max-h-28 max-w-full border border-iron bg-black object-contain"
+                      />
+                    )}
+                    {captureInfo && (
+                      <p className="font-mono text-[10px] text-ink-faint">
+                        Снимок {captureInfo}
+                      </p>
+                    )}
                     <div className="flex items-center justify-center gap-2">
                       <button
                         type="button"
@@ -892,7 +1008,7 @@ export function SearchScriptorium({
                     </div>
                     <p className="text-center font-mono text-[10px] text-ink-faint">
                       {scannerReady
-                        ? "Снимок сохраняется в полном разрешении камеры"
+                        ? `${streamInfo ? `Поток ${streamInfo} · ` : ""}снимок в макс. разрешении`
                         : scannerStatus}
                     </p>
                   </>
